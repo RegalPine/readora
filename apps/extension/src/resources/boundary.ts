@@ -10,6 +10,7 @@
  */
 import * as vscode from "vscode";
 import { posix } from "node:path";
+import { localDocumentUri } from "../document/snapshot-pointer";
 
 /** 规范化：去掉尾部分隔符、折叠重复分隔符、归一 `.` 段。 */
 export function normalizeDirectory(path: string): string {
@@ -115,12 +116,18 @@ export function containingWorkspaceFolder(
 /**
  * 文档可用的授权根集合。
  * 顺序即优先级：docDir 在前，workspace folder 在后，去重后返回。
+ *
+ * `localDocumentUri` 与 `path-resolver.documentDirectory` 同一口径（0.13.3）：
+ * 快照虚拟文档的根 = 它源文件所在目录 + 含该源文件的 workspace folder。放大的是
+ * 「这篇本地 Markdown 本来就能读自己目录」那一份面，不是新开的口子；解不出指针的
+ * 虚拟协议（`untitled:`、`git:`）仍返回空集，于是与 `path-resolver` 的
+ * 「当前文档没有本地目录」判定保持同一结论，不会一边能解析引用一边拒绝授权。
  */
 export function authorizedRoots(
   documentUri: string,
   workspaceFolders: readonly string[]
 ): string[] {
-  const parsed = vscode.Uri.parse(documentUri);
+  const parsed = localDocumentUri(vscode.Uri.parse(documentUri));
   if (parsed.scheme !== "file" || parsed.path.length === 0) {
     return [];
   }

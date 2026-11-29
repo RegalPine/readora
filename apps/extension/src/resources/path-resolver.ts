@@ -12,6 +12,7 @@
  */
 import * as vscode from "vscode";
 import { posix } from "node:path";
+import { localDocumentUri } from "../document/snapshot-pointer";
 
 /** 带 scheme 的绝对引用（http:、file:、data: 等）。 */
 const SCHEME_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -66,9 +67,17 @@ function stripQueryAndFragment(reference: string): string {
   return queryIndex === -1 ? head : head.slice(0, queryIndex);
 }
 
-/** 文档所在目录；无法解析（非 file: / 无路径）时返回 null。 */
+/**
+ * 文档所在目录；无法解析（非 file: 且无源指针 / 无路径）时返回 null。
+ *
+ * 0.13.3 起先过一层 `localDocumentUri`：宿主用 `chat-editing-snapshot-text-model:`
+ * 这类虚拟协议打开一篇本地 Markdown 时，正文读得到（document-service 按源指针回落），
+ * 目录也必须跟着落到源文件所在目录 —— 否则同一个快照页面上 `../assets/logo.png`
+ * 会全部解析失败，而它在 `file:` 页面上是好的（ARC-008 §5.1）。身份不变：这里只回答
+ * 「落在本地文件系统的哪里」，不回答「这篇文档是谁」。
+ */
 export function documentDirectory(documentUri: string): vscode.Uri | null {
-  const parsed = vscode.Uri.parse(documentUri);
+  const parsed = localDocumentUri(vscode.Uri.parse(documentUri));
   if (parsed.scheme !== "file" || parsed.path.length === 0) {
     return null;
   }
@@ -83,7 +92,8 @@ export function documentDirectory(documentUri: string): vscode.Uri | null {
  * 把文档内引用解析为绝对 file: URI。
  *
  * 拒绝清单（返回 ok:false，由调用方映射错误码）：
- * 空引用、仅锚点、带 scheme 的绝对引用、协议相对引用、解码失败、非 file 文档。
+ * 空引用、仅锚点、带 scheme 的绝对引用、协议相对引用、解码失败、没有本地目录的文档
+ * （非 `file:` 且解不出源指针）。
  */
 export function resolveReference(
   context: ReferenceContext,

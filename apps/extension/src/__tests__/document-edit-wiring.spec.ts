@@ -36,6 +36,7 @@ import {
   documentTexts,
   fileStates,
   FileType,
+  openTextDocumentCalls,
   resetVscodeStub,
   saveCalls,
   Uri,
@@ -56,9 +57,15 @@ const NEIGHBOUR = "file:///docs/src/other.md";
 /**
  * 一个未保存的新缓冲区（`File > New Untitled Markdown`）：scheme 是 `untitled`，
  * 宿主允许用 readora 打开它，于是它会成为一个「有会话、有面板、但不能写回」的目标。
+ *
+ * 它住在**文本模型空间**而不是磁盘上：0.13.3 起替身也像宿主一样对 `untitled:`
+ * 拒掉 `workspace.fs.readFile`，所以这里只能预置一份已有模型（用户能打开它，
+ * 宿主手里就一定有它的模型）—— 拿 `fileStates` 伪装成磁盘上一个 untitled 文件，
+ * 是在测一个不存在的文件系统。
  */
 const UNTITLED = "untitled:/Untitled-1.md";
 const UNTITLED_PATH = "/Untitled-1.md";
+const UNTITLED_TEXT = "# Untitled\n";
 
 function seedFileSystem(): void {
   fileStates.set(DOC_PATH, {
@@ -67,9 +74,9 @@ function seedFileSystem(): void {
     mtime: 100
   });
   fileStates.set("/docs/src/other.md", { type: FileType.File, size: 8, mtime: 5 });
-  fileStates.set(UNTITLED_PATH, { type: FileType.File, size: 8, mtime: 1 });
   documentTexts.set(DOC_PATH, DOC_TEXT);
   documentTexts.set("/docs/src/other.md", "# Other\n");
+  documentTexts.set(UNTITLED_PATH, UNTITLED_TEXT);
 }
 
 /** 假定时器下的一次「把微任务与到期定时器都跑干净」：ms 内的事件全部落地。 */
@@ -323,6 +330,9 @@ describe("document.edit 装配", () => {
     // 于是它成为一个「有会话、有面板、但不能写回」的目标。旧写法把 payload 换成
     // 一个会话之外的 untitled 目标，看着也回 target.invalid，实际只跑到第②步
     // （字符串不全等），第③步在装配层根本没被验证过。
+    // 正文取自宿主已有的那份模型（虚拟文档唯一可读来源，ARC-004 §9）。
+    await workspace.openTextDocument(Uri.parse(UNTITLED));
+    openTextDocumentCalls.length = 0;
     await commands.executeCommand(
       "vscode.openWith",
       Uri.parse(UNTITLED),
@@ -341,9 +351,11 @@ describe("document.edit 装配", () => {
     expect(response.success).toBe(false);
     expect(response.error?.code).toBe(READORA_ERROR_CODES.TARGET_INVALID);
     expect(response.error?.message).toContain("Only local files can be edited");
-    // 不为一篇不能写的文档打开宿主模型（脏态、撤销栈都会凭空长出来）。
+    // 不为一篇不能写的文档再开一次宿主模型（脏态、撤销栈都会凭空长出来）：
+    // 装配那一页读到的正文用的是已有模型，没进 openTextDocument 那条入口。
+    expect(openTextDocumentCalls.filter((call) => call.startsWith("untitled:"))).toEqual([]);
     expect(
-      workspace.textDocuments.some((document) => document.uri.scheme === "untitled")
-    ).toBe(false);
+      workspace.textDocuments.filter((document) => document.uri.scheme === "untitled")
+    ).toHaveLength(1);
   });
 });

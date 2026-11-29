@@ -2796,6 +2796,109 @@ IMP-002 / IMP-003 本轮未改**（F10-004 在 PRD-001 §5.10 仍是「Markdown 
 ARC-006 / IMP-002 / IMP-003` 本轮未改；`apps/extension/README.md`（市场侧 Details 页）也未改 —— 它目前
 根本没有介绍就地编辑模式，那是 0.13.0 就留下的文档缺口，不在本轮缺陷范围内。
 
+### 发布 · v0.13.3（宿主虚拟文档不再炸：快照 URI 里带着源指针就读它的源）
+
+用户诉求就是两段真机日志（Qoder 0.13.2，2026-11-29）：打开会话编辑快照时报
+`Cannot read document: chat-editing-snapshot-text-model:/…JPA-ADR-002-统一事件模型.md?{"sessionId":…,
+"scheme":"file","source":"file:///…md"}`，栈落在 `DocumentService.readSnapshot` →
+`ReadoraCustomEditorProvider.resolveCustomEditor`，紧接着宿主自己再抛一条
+`Assertion Failed: Argument is undefined or null`；同一个请求的 **before / after 两条快照各报一次**。
+两条根因都在读代码时坐实，不是事后推测：
+
+- **manifest 拦不住这条路**。`contributes.customEditors.selector[].scheme` 只约束「按文件名自动选编辑
+  器」；宿主带**显式 viewType** 打开（沿用该文件上一次的编辑器、恢复会话）时不经过这层过滤，非 `file:`
+  的虚拟协议 URI 必然进到 `resolveCustomEditor`。0.13.2 及之前一律当普通文档处理。
+- **读不到就抛，抛了就崩**。`readSnapshot` 原本只有「模型存在且 `isDirty`」才用模型，否则一律
+  `workspace.fs.readFile`；而 `chat-editing-snapshot-text-model` 只在渲染进程存在、**没注册给扩展进程**，
+  `fs.readFile` 必然失败 → `DOCUMENT_UNREADABLE` → 扩展侧 reject 上去，宿主那一层 `setInput` 拿到空
+  输入才崩。也就是说第二条崩溃是**我们这条错误的最远端后果**，修在读取侧就够了。
+
+**这一轮改的全在 Host 读取与资源基准两处，零协议变更、零 Schema 变更、零 Webview 代码**：
+
+- 新增 `apps/extension/src/document/snapshot-pointer.ts`：从虚拟文档 URI 的查询串里解出**源指针**。
+  只承认「`scheme` 自述为 `file`、`source` 解析后确是 `file:`、路径落在 `/` 下且是 Markdown」的指针，
+  解不出（无查询串、非法 JSON、`git:` / `vscode-vfs:` 之类非本地源、超 4 096 字符）一律 `null` 让调用方
+  **保持原有拒绝口径** —— 宁可少接管，不可多放行。查询串有两种编码形态（真实 vscode-uri 在
+  `Uri.parse` 时就解一层百分号，本仓替身不解），故先试原样、再试解一层，两种都要认。
+- `readSnapshot` 固定为三条分支：`file:` 原样（dirty 模型优先）/ 非 `file:` 但宿主已同步模型 → **模型就是
+  唯一事实**（`untitled:` 与快照同一走这里）/ 非 `file:` 且无模型 → 按源指针读磁盘字节。
+- **身份不跟字节跑**（两条硬约束之一）：交给 View 的 `documentUri` 仍是宿主那串。一旦换成 `file:` 源，
+  快照页会被当成普通文档，Edit 开关（View 侧 `isFileSchemeUri`）与写回归属（Host 侧
+  `schemeOf(payload.documentUri) !== "file"` → `TARGET_INVALID`）一起失守。
+- 只换**字节与目录**的基准，三处闸门同步走 `localDocumentUri`：`resources/path-resolver.ts` 的
+  `documentDirectory`、`resources/boundary.ts` 的 `authorizedRoots`、`webview/webview-manager.ts` 的
+  `panelResourceRoots`。只改第一处会得到「正文读得到、图片全断」的半个快照页 —— 这三处原本都以
+  `scheme === "file"` 为闸门，是对称缺陷。
+- 错误消息带上两个名字（`…: <快照 URI> (source <file URI>)`）：只报快照那串无法从日志定位到是指针解错
+  还是源被删。
+
+已实现的取证（新增 33 条，另修一条既有用例的夹具谎）：
+
+- `snapshot-pointer.spec.ts` **23 条**：两种 query 编码形态、中文二次编码的源、`scheme` 与 `source`
+  自述冲突、`git:` 源（单测实跑的那枚）/ 绝对路径非 md / 空 source / 非法 JSON / 超长查询串逐条拒。
+- `snapshot-document.spec.ts` **10 条**：走真实 `createReaderApplication` + provider 端到端，钉住「正文
+  字节来自源文件」与四条硬要求：`documentUri` 仍是快照那串、授权根与 `panelResourceRoots` 落到源目录、
+  越界引用 `RESOURCE_DENIED`、**拿 `file:` 源 URI 去冒充会被会话拒**；DocumentService 级另钉模型优先
+  （不读磁盘）、无指针仍 `DOCUMENT_UNREADABLE`、缺失源的消息含两个名字、超限 `DOCUMENT_TOO_LARGE`。
+- `__stubs__/vscode.ts` 的 `fs.stat` / `fs.readFile` 改为**按宿主口径对非 `file:` 协议 reject**。这是本轮
+  最有价值的一处修正：旧替身谎称能读 `untitled:` 的 `fsPath`，于是既有 `document-edit-wiring.spec.ts`
+  那条 untitled 用例一直靠这个谎跑绿（夹具与错误实现自洽）；替身修好后它当场红，改成「预置宿主已有
+  模型」的真实形态，并新增 `openTextDocumentCalls` 记录器断言「没再为 `untitled:` 逼出模型」。
+
+已知偏差（不得对外宣称修好了）：
+
+- **分支三交回的是打开那一刻磁盘上的内容，不是快照那一刻的版本**。所以同一请求的 before / after 两个
+  快照页**长得一模一样**（两者指针指向同一个源）——能读、不崩、不报错，但「改动前 vs 改动后」的对比语义
+  并没有实现：那需要渲染进程里的快照模型，而它没注册给扩展进程。要看真快照仍得用宿主自带的 diff 视图。
+- 快照页的 **Edit 开关是关的**（身份保持的必然结果，不是遗漏）：快照不是可写文档，也不该写回。
+- 未做 `workspace.textDocuments` 的模糊匹配（只比 `uri.toString()` 全等）：宿主若以另一种编码形态重建
+  同一 URI，会退到分支三读磁盘，行为仍正确、只是拿到的是磁盘版。
+
+未纳入（不得对外宣称）：
+
+- **未在本机 Qoder / VS Code 里装包实测**：本轮崩溃链只有用户日志一份现场证据，仓库里没有任何 harness 能
+  造出 `chat-editing-snapshot-text-model:` 这条宿主路径（e2e 跑的是浏览器里的 Webview bundle，扩展进程不
+  在场），所以护栏只能做到 vscode 替身级。装包验证请手动执行「Install from VSIX」选
+  `apps/extension/readora-0.13.3.vsix`；`pnpm install:check` 会动用户已有扩展安装，未授权不跑
+- **`scripts/verify-vsix.mjs` 的 marker 清单本轮一字未加**：取舍而非遗漏 —— 既有口径明写「只能用字符串
+  字面量，函数名会被 mangle」，而本模块除了 `snapshotSourceUri` / `localDocumentUri` 两个函数名，没有
+  语义稳定的字面量可钉（`"file"`、`" (source "` 在旧包里都已存在）。`scripts/build-host.mjs` 今天是
+  `minify: false`，名字确实留在产物里（实测新包 x3 / 旧包 x0），但那是构建配置而非契约，不值得让产物层
+  门禁去依赖它；这轮改动由 33 条单测覆盖，与 0.13.2（同为缺陷轮）同样不加 marker
+- 没有为其他虚拟协议（`untitled:` 之外的 `output:` / `showtext:` 等）新增读取能力：仍走原有拒绝口径，
+  本轮只把「崩」修成「报错不崩」
+
+门禁（本机当次实跑）：
+
+- eslint 零输出；typecheck 7 包 Done；`pnpm test` **2 041 条 / 99 文件**全绿（contracts **47** /
+  design-tokens **63** / diagram-core **119** / markdown-core **342** / extension **400** / webview **1 070**，
+  较 0.13.2 多的正是 extension 那 **33** 条）
+- `pnpm test:e2e` **170 条**（e2e 125 / security 31 / integration 14）**首跑全绿**（0.13.2 那轮需要复跑第二次，
+  本轮一次过，但不等于并发抖动已消失 —— 那四条历史红灯的归因仍挂在上一节）
+- `pnpm visual:check` **红，且与 HEAD 同源红**：`git stash push -u` 回 HEAD 复跑，两份日志的逐条差异行
+  **完全相同**（Token 换行符 CRLF↔LF 漂移 12 处 + 10 档截图 sha 不符）。本轮没动任何样式与 Webview 源码，
+  **仍未跑 `visual:update` 刷基线** —— 与 0.13.2 同一口径：修 Host 读取顺手刷视觉基线是越界信号，那批漂移
+  该单独一轮归因（`tests/visual/baseline.json` 里带 62 处 `\r`，怀疑与 `design-tokens` 产物换行符在两台
+  机器间不一致有关）
+- `pnpm perf` 首屏 P95 **40 / 436 / 1 231 ms**（阈值 300 / 800 / —），主题切换 120.2 ms、目录定位 79 ms、
+  普通文档刷新 15 ms；`reports/performance-report.md` 被脚本重写为本机读数（darwin arm64 / Node 24.13.0）
+- `pnpm package` **EXIT=0** → `readora-0.13.3.vsix` **39 files / 1 546 123 B**；`pnpm verify` **EXIT=0**，
+  33 条 `OK`、零 `MISS`（marker 逐条 HIT、smoke 注册 **9/9 命令**、27 woff2、`url()` 全部包内解析）
+- **产物内容实证**（`unzip -p` + 字面 grep，两枚包对拍）：`snapshotSourceUri` 在 0.13.3 的
+  `extension.js` **x3**、0.13.2 **x0**；`localDocumentUri` **x4 / x0** —— 反向对照过，判据有鉴别力。
+  `dist/extension.js` **1 734 389 → 1 738 952 B**（+4 563 B，本轮唯一增大的产物）；而
+  `main.js` sha256 `4b868cf9…b96e8`、`main.css` sha256 `1c5fc46b…58d09` **与 0.13.2 逐字节相同**，
+  这组 sha 本身就是「零 Webview、零样式」的证明；两枚 vsix sha256 分别
+  `a9822545…75ed09`（0.13.2）/ `a0fc19ea…561eaf`（0.13.3）
+- 盘上 vsix 现状：0.11.0 / 0.12.0 / 0.12.1 / 0.13.1 / 0.13.2 / 0.13.3 六枚（`*.vsix` 不入库，缺哪枚只能回
+  源码重打复现）
+
+口径登记：ARC-004 **1.6.1**（§5.4 新增三条读取分支 + 两条硬约束 + 授权根同步；§18.1 补 1.6.1 行）、
+ARC-008 **1.4.5**（§5.1 新增「虚拟文档的解析基准」注记；§20.10 明记本篇未新增任何授权项，§6 边界与
+§6.3 符号链接检查照原样在源指针之上再判一次）。`PRD-001 / PRD-002 / PRD-003 / ARC-002 / ARC-005 /
+ARC-006 / ARC-007 / ARC-009 / IMP-002 / IMP-003` 本轮未改；`apps/extension/README.md`（市场侧 Details 页）
+也未改 —— 快照可读性不是对外能力面，市场页那篇连就地编辑都还没提。
+
 ## 环境偏差登记（IMP-001 §3.3）
 
 规范参考版本为 Node 26.x / pnpm 12.x；本仓库当前按实际开发环境推进：

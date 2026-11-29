@@ -380,6 +380,8 @@ export const fileStates = new Map<string, StubFileStat>();
 export const configValues = new Map<string, unknown>();
 export const statCalls: string[] = [];
 export const readFileCalls: string[] = [];
+/** `openTextDocument` 的调用序列（整串 URI）：要钉「没为某篇文档逼出模型」就钉这里。 */
+export const openTextDocumentCalls: string[] = [];
 /** 写盘出口（fs.writeFile）：取消对话框那一条用例要断言的是它为空。 */
 export const writtenFiles = new Map<string, Uint8Array>();
 /** 删除出口（fs.delete）的调用序列：临时件必删就钉在这里。 */
@@ -488,6 +490,13 @@ export function fireDidChangeActiveColorTheme(): void {
 
 function notFound(path: string): Error {
   return Object.assign(new Error(`EntryNotFound: ${path}`), { code: "FileNotFound" });
+}
+
+/** 宿主对没有文件系统提供者的协议给的错：`FileNotFound` 同一条 code，消息不同。 */
+function unsupportedScheme(path: string): Error {
+  return Object.assign(new Error(`FileSystemError: unknown scheme for ${path}`), {
+    code: "FileNotFound"
+  });
 }
 
 /**
@@ -619,6 +628,12 @@ export const workspace = {
   fs: {
     stat(uri: Uri): Promise<StubFileStat> {
       statCalls.push(uri.fsPath);
+      // 与宿主同口径：`workspace.fs` 只认注册了文件系统提供者的协议。此前本替身
+      // 让任何协议都能按 fsPath 读到字节，于是 untitled: / 虚拟快照协议在测试里
+      // 「读得到」，而真机上必然失败 —— 这类自洽会把静默失效测成通过。
+      if (uri.scheme !== "file") {
+        return Promise.reject(unsupportedScheme(uri.fsPath));
+      }
       const stat = fileStates.get(uri.fsPath);
       if (!stat) {
         return Promise.reject(notFound(uri.fsPath));
@@ -627,6 +642,9 @@ export const workspace = {
     },
     readFile(uri: Uri): Promise<Uint8Array> {
       readFileCalls.push(uri.fsPath);
+      if (uri.scheme !== "file") {
+        return Promise.reject(unsupportedScheme(uri.fsPath));
+      }
       const stat = fileStates.get(uri.fsPath);
       if (!stat) {
         return Promise.reject(notFound(uri.fsPath));
@@ -700,6 +718,7 @@ export const workspace = {
    * 在测试里永远看不见（E1 的首条 wiring 用例就是在钉它）。
    */
   openTextDocument(uri: Uri): Promise<StubTextDocument> {
+    openTextDocumentCalls.push(uri.toString());
     const existing = liveTextDocuments.find(
       (document) => document.uri.toString() === uri.toString()
     );
@@ -828,6 +847,7 @@ export function resetVscodeStub(): void {
   outputLines.clear();
   statCalls.length = 0;
   readFileCalls.length = 0;
+  openTextDocumentCalls.length = 0;
   writtenFiles.clear();
   deletedFiles.length = 0;
   fileStates.clear();
