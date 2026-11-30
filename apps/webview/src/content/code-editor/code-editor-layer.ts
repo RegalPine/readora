@@ -17,12 +17,19 @@
  *
  * 状态写在 `data-readora-code-editor-state`（pending / mounted / failed），
  * 样式与测试共用这一个口径。
+ *
+ * 0.14.0 起多一件小事：代码块是全文档里唯一能把改动标到**行**的地方（行号本就是
+ * 编辑器画的），所以挂载时要问一次对比结果（`changeContext`）并把标记交给
+ * CodeMirror 的行装饰。问不到（普通文档、非 git 页）就是空表，行为与之前逐字相同。
  */
 import { codeFolding, foldGutter } from "@codemirror/language";
-import { EditorState } from "@codemirror/state";
-import { EditorView, lineNumbers } from "@codemirror/view";
+import { EditorState, RangeSetBuilder, type Extension } from "@codemirror/state";
+import { Decoration, EditorView, lineNumbers } from "@codemirror/view";
+import type { ChangeKind, DocumentChanges } from "@readora/contracts";
+import { SOURCE_RANGE_ATTRIBUTE } from "@readora/markdown-core";
 import { grammarFor } from "./languages";
 import { readoraEditorTheme, readoraHighlightExtension } from "./theme";
+import { codeLineMarks, type CodeLineMark } from "../change-marks";
 import { createLazyObserver, type ObserverFactory, type ObserverHandle } from "../viewport";
 
 export const CODE_EDITOR_STATE_ATTRIBUTE = "data-readora-code-editor-state";
@@ -42,6 +49,11 @@ export interface CodeEditorInit {
   source: string;
   /** 围栏语言位原样传进来，由语法表负责认别名；无语法时为 null。 */
   language: string | null;
+  /**
+   * 行级改动标记（0.14.0）：行号是**编辑器内的 1 基行号**，空数组 = 这块没改动
+   * 或这一页没有对比基准。不省这个键：挂载替身要按整张 init 断言契约。
+   */
+  marks: CodeLineMark[];
 }
 
 export interface CodeEditorHandle {
@@ -55,6 +67,54 @@ export interface CodeEditorLayerDeps {
   createEditor?: (host: HTMLElement, init: CodeEditorInit) => CodeEditorHandle;
   /** 观察器注入点：无 IntersectionObserver 的环境退化为立即激活。 */
   createObserver?: ObserverFactory;
+  /**
+   * 改动标记的取数口，**挂载那一刻**才调（不是 scan 时）：懒挂载意味着用户滚到
+   * 那一块时才是「当前事实」，提前固定会把切页后的旧对比结果画上去。
+   */
+  changeContext?: () => ChangeContext | null;
+}
+
+/** 算一次行级标记需要的两样东西：对比结果与整篇源文本（行号换算靠后者）。 */
+export interface ChangeContext {
+  changes: DocumentChanges | null;
+  text: string;
+}
+
+/**
+ * 行装饰的类名表：样式侧同名（markdown.css），两边共用一个口径。
+ * 写成两枚定长类名而不是拼 `readora-code-line--${kind}`：模板串会让样式侧的引用
+ * 扫描查不到字面量，那两条规则看起来就像没人在用。
+ */
+const LINE_DECORATION_CLASS: Record<ChangeKind, string> = {
+  added: "readora-code-line--added",
+  modified: "readora-code-line--modified"
+};
+
+/**
+ * 行号表 → CodeMirror 行装饰。
+ *
+ * 走 `EditorView.decorations.compute(["doc"])` 而不是 StateField：正文是只读的
+ * （ARC-002 §8 接管的是静态产物），doc 永不变化，所以一次惰性求值就是终态，
+ * 不需要写增量交易。标记按行号升序加入（RangeSetBuilder 的唯一硬要求）。
+ */
+export function changeMarksExtension(marks: readonly CodeLineMark[]): Extension {
+  if (marks.length === 0) {
+    return [];
+  }
+  const kinds = new Map(marks.map((mark) => [mark.line, mark.kind]));
+  return EditorView.decorations.compute(["doc"], (state) => {
+    const builder = new RangeSetBuilder<Decoration>();
+    for (let line = 1; line <= state.doc.lines; line += 1) {
+      const kind = kinds.get(line);
+      if (kind === undefined) {
+        continue;
+      }
+      // 行装饰的位置必须是行首，且 from == to（CM6 对行装饰的唯一合法形状）。
+      const from = state.doc.line(line).from;
+      builder.add(from, from, Decoration.line({ class: LINE_DECORATION_CLASS[kind] }));
+    }
+    return builder.finish();
+  });
 }
 
 export interface CodeEditorLayer {
@@ -95,6 +155,7 @@ export function createCodeMirrorEditor(host: HTMLElement, init: CodeEditorInit):
         lineNumbers(),
         foldGutter(),
         codeFolding(),
+        changeMarksExtension(init.marks),
         EditorState.readOnly.of(true),
         EditorView.editable.of(false),
         EditorView.contentAttributes.of({ spellcheck: "false" })
@@ -121,6 +182,7 @@ export function stripTrailingNewline(value: string): string {
 
 export function createCodeEditorLayer(deps: CodeEditorLayerDeps = {}): CodeEditorLayer {
   const makeEditor = deps.createEditor ?? createCodeMirrorEditor;
+  const changeContext = deps.changeContext;
   const records = new Map<HTMLElement, CodeEditorRecord>();
   const observer: ObserverHandle | null = (deps.createObserver ?? createLazyObserver)(
     activate,
@@ -129,6 +191,25 @@ export function createCodeEditorLayer(deps: CodeEditorLayerDeps = {}): CodeEdito
 
   function setState(block: HTMLElement, state: CodeEditorLayerState): void {
     block.setAttribute(CODE_EDITOR_STATE_ATTRIBUTE, state);
+  }
+
+  /**
+   * 挂载那一刻的行级标记（ARC-002 §12.4）。
+   *
+   * 行数以交回给编辑器的正文为准（尾换行已削），不这样做的话围栏块最后一行会
+   * 多一个不存在的行，标记就挪到隔壁去了。
+   */
+  function marksForBlock(block: HTMLElement, source: string): CodeLineMark[] {
+    const context = changeContext?.() ?? null;
+    if (!context) {
+      return [];
+    }
+    return codeLineMarks(
+      block.getAttribute(SOURCE_RANGE_ATTRIBUTE),
+      context.changes,
+      context.text,
+      source.split("\n").length
+    );
   }
 
   /** 交给编辑器：先取正文、建宿主、再实例化；任何一步抛错都只降级这一块。 */
@@ -145,10 +226,12 @@ export function createCodeEditorLayer(deps: CodeEditorLayerDeps = {}): CodeEdito
       return;
     }
     const language = block.getAttribute(LANG_ATTRIBUTE);
+    const source = stripTrailingNewline(text);
     try {
       record.handle = makeEditor(record.host, {
-        source: stripTrailingNewline(text),
-        language: language === null || language === "" ? null : language
+        source,
+        language: language === null || language === "" ? null : language,
+        marks: marksForBlock(block, source)
       });
     } catch {
       // 引擎构造失败（浏览器内核过旧、布局异常）同样只降这一块。

@@ -10,14 +10,27 @@
  *   "source":"file:///docs/adr/a.md"}
  * ```
  *
+ * 0.13.4 起多一家形态同一思路的协议：宿主内置 Git 扩展的历史版本（时间线 /
+ * 「打开修订版」/ 差异侧）用 `git:` 打开，查询串里带的是**检出绝对路径 + 版本标识**：
+ *
+ * ```text
+ * git:/docs/adr/a.md?{"path":"/docs/adr/a.md","ref":"HEAD"}
+ * ```
+ *
+ * `ref` 会**原样进 `git show`**（git 扩展的 `Repository.buffer` 拼的是
+ * `git show --textconv ${ref}:${relPath}`，只有 `~` / `~N` 两种哨兵形态会被改写）。
+ * 这一条是 0.14.0 改动标记能落地的地基：`HEAD~1`、`<sha>^` 这类**基线版本本来就打得
+ * 开**，不需要 `vscode.git` API、也不需要 spawn 子进程。
+ *
  * manifest 的 selector 已经把 `scheme` 限定成 `file`，但那条只约束「按文件名自动选
  * 编辑器」；宿主带显式 viewType 打开（沿用该文件上一次的编辑器、恢复会话）时不经过
  * 这层过滤，于是这类 URI 一定会落到 `resolveCustomEditor` 手里。0.13.2 及之前在这里
  * 直接抛 `DOCUMENT_UNREADABLE` —— 扩展进程没有该协议的文件系统，`workspace.fs` 读不到
  * 任何字节，宿主那边再补一条 `Assertion Failed` 的次生崩溃。
  *
- * 本模块只做一件事：**把指针解出来**，并且只承认「指向本地 Markdown」的指针。
- * 解不出（无查询串、非法 JSON、`git:`/`vscode-vfs:` 之类非本地源、非 md 扩展名）一律
+ * 本模块做两件事：**把源指针解出来**（只承认「指向本地 Markdown」的指针），以及
+ * **把 Git 修订版指针解出来**（`git:` 的 `{"path":…, "ref":…}`，0.13.4）。
+ * 解不出（无查询串、非法 JSON、`vscode-vfs:` 之类其他虚拟源、非 md 扩展名）一律
  * 返回 `null`，让调用方保持原有的拒绝口径 —— 宁可少接管，不可多放行。
  *
  * 两条不变量，调用方依赖：
@@ -27,6 +40,7 @@
  *    没有松动：会话归属比对（ARC-008 §16.1）在这里之前就用原始串做过平等校验。
  */
 import * as vscode from "vscode";
+import { DOCUMENT_CHANGES_BASE_REF_MAX } from "@readora/contracts";
 import { isMarkdownPath } from "../commands/target";
 
 /**
@@ -118,12 +132,125 @@ export function snapshotSourceUri(uri: vscode.Uri): vscode.Uri | null {
 }
 
 /**
- * 「这篇文档落在本地文件系统的哪里」：`file:` 原样，快照指针换成它的源，
- * 其余虚拟协议保持原样（于是下游的 `scheme !== "file"` 判定照旧把它们拒掉）。
+ * Git 扩展（vscode.git）修订版 URI 的形态：path 段就是检出文件路径，ref 住在
+ * 查询串 JSON 里；其余协议即使塞了同名键也不认 —— 指针按 provider 逐条开列，
+ * 「宁可少接管」的总口径不破。
+ */
+const GIT_SCHEME = "git";
+
+/** 修订版指针 → 检出文件的 URI（仍在原 scheme 下，只清了 query / fragment）+ 版本标识 + 原查询记录。 */
+function parseRevisionPointer(
+  text: string
+): { uri: vscode.Uri; ref: string; record: Record<string, unknown> } | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+    return null;
+  }
+  let record: unknown;
+  try {
+    record = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (typeof record !== "object" || record === null || Array.isArray(record)) {
+    return null;
+  }
+  const { path, ref } = record as { path?: unknown; ref?: unknown };
+  if (typeof path !== "string" || path.length === 0 || !path.startsWith("/")) {
+    return null;
+  }
+  // ref 允许空串 —— 那是**暂存区（index）那一版**（`git show :path`），不是工作树；
+  // git 扩展自己就用空 ref 表示「已暂存的内容」。仍必须是字符串，缺失的形态
+  // 不是我们见过的任何宿主形状。
+  if (typeof ref !== "string") {
+    return null;
+  }
+  // path 可能仍是百分号编码（整段 JSON 被再编码一层时的残留形态）：Uri.parse 与
+  // 宿主一样解一次码，已是明文则原样，中文与空格因此都落在 URI 空间里处理。
+  let parsed: vscode.Uri;
+  try {
+    parsed = vscode.Uri.parse(path);
+  } catch {
+    return null;
+  }
+  if (!parsed.path.startsWith("/") || !isMarkdownPath(parsed.fsPath)) {
+    return null;
+  }
+  // 与源指针同一口径：query / fragment 不参与目录计算与兜底读取。
+  // record 一并留着：0.14.0 要拿它拼基线 URI，不能只靠 {path, ref} 两个键替宿主做主。
+  return {
+    uri: parsed.with({ query: "", fragment: "" }),
+    ref,
+    record: record as Record<string, unknown>
+  };
+}
+
+/**
+ * 命中口径的那一段修订版指针（方案 / 长度上限 / 候选查询串三道守卫一处定）。
+ * `gitRevisionSource` 与 `gitRevisionPointerForRef` 必须走同一判据，否则会出现
+ * 「这一页被当成 git 修订版接管了，却拼不出基线 URI」这类一半成立的状态。
+ */
+function revisionPointer(
+  uri: vscode.Uri
+): { uri: vscode.Uri; ref: string; record: Record<string, unknown> } | null {
+  if (uri.scheme !== GIT_SCHEME || uri.query.length === 0) {
+    return null;
+  }
+  if (uri.query.length > POINTER_MAX_CHARS) {
+    return null;
+  }
+  for (const candidate of queryCandidates(uri.query)) {
+    const pointer = parseRevisionPointer(candidate);
+    if (pointer) {
+      return pointer;
+    }
+  }
+  return null;
+}
+
+/**
+ * `git:` 修订版 URI → 它在本地仓库对应的那篇 Markdown 与版本标识；不是这类形态
+ * 一律 `null`。返回的 path 只回答「落在本地文件系统的哪里」（目录基准、工作树兜底
+ * 读取），**绝不顶替文档身份**；取那一版的字节要连同 ref 用原 URI 走
+ * `workspace.fs`（git 扩展的文件系统是注册给扩展进程的），见 `document-service`。
+ */
+export function gitRevisionSource(uri: vscode.Uri): { uri: vscode.Uri; ref: string } | null {
+  const pointer = revisionPointer(uri);
+  if (!pointer) {
+    return null;
+  }
+  // path 段来自宿主、已在 URI 空间；换 scheme 成 file 供目录基准与兜底读取。
+  return { uri: pointer.uri.with({ scheme: "file" }), ref: pointer.ref };
+}
+
+/**
+ * 把一篇 `git:` 修订版指针换成**另一个版本**的 URI（基线读取用，ARC-004 §9.4）。
+ *
+ * 只换查询串里的 `ref`，path 段、scheme、authority、其余键原样留着 —— 宿主给
+ * provider 的形态我们不猜，改一个就要保留其余的。拼不出（不是修订版指针 / ref
+ * 超载荷上限 / 与目标同版本）一律 `null`，由调用方**整个省略** `changes`：基线读
+ * 不到只是没有标记，不能把已经能正常打开的历史页拖回黑页。
+ */
+export function gitRevisionPointerForRef(uri: vscode.Uri, ref: string): vscode.Uri | null {
+  const pointer = revisionPointer(uri);
+  if (!pointer || pointer.ref === ref) {
+    return null;
+  }
+  // 空 ref 不是一版（那等于「把查询串里的版本标识抹掉」）；超上限则载荷会被 strict 拒。
+  if (ref.length === 0 || ref.length > DOCUMENT_CHANGES_BASE_REF_MAX) {
+    return null;
+  }
+  return uri.with({ query: JSON.stringify({ ...pointer.record, ref }) });
+}
+
+/**
+ * 「这篇文档落在本地文件系统的哪里」：`file:` 原样，快照指针与 Git 修订版换成
+ * 它们对应的本地 Markdown 路径，其余虚拟协议保持原样（于是下游的
+ * `scheme !== "file"` 判定照旧把它们拒掉）。
  */
 export function localDocumentUri(uri: vscode.Uri): vscode.Uri {
   if (uri.scheme === "file") {
     return uri;
   }
-  return snapshotSourceUri(uri) ?? uri;
+  return snapshotSourceUri(uri) ?? gitRevisionSource(uri)?.uri ?? uri;
 }

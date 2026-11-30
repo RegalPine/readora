@@ -158,14 +158,78 @@ export function themePalette(state: ThemeState): ThemePalette {
 }
 
 /**
+ * 修订版对比结果（ARC-004 §9.4，0.14.0）：Host 读完两版字节后算出的
+ * 「这一页相对上一版改了什么」，只供正文块上画标记，不参与任何判定。
+ *
+ * 坐标与 `data-readora-source-range` 同一基序（ARC-002 §12.3）：**文件绝对行、
+ * 0 基、闭区间**。这条不是注释而是契约 —— 两边差一基就会把改动标到隔壁块上，
+ * 而「标错位置」比「不标」坏得多。
+ */
+export const CHANGE_KINDS = ["added", "modified"] as const;
+export type ChangeKind = (typeof CHANGE_KINDS)[number];
+
+/**
+ * 上限四条：一次提交改到 500 个顶层块已是滚屏量级，再多只可能是 diff 退化
+ * （两边几乎无共同行）；`truncated` 就是「预算不够、标记不完整」的那个信号，
+ * 宁可显式声明不完整，也不交出一个看起来完整的错结果。
+ */
+export const DOCUMENT_CHANGES_MAX_BLOCKS = 500;
+export const DOCUMENT_CHANGES_MAX_RUNS = 200;
+export const DOCUMENT_CHANGE_PREVIEW_MAX_LINES = 20;
+export const DOCUMENT_CHANGE_LINE_MAX_CHARS = 200;
+
+/**
+ * `baseRef` 的长度上限。宿主那边整段查询串可以很长（`snapshot-pointer` 有自己的
+ * 上限把关），但这一串要进我们的载荷并被 View 原样画进摘要文案，得有个自己的界。
+ * Host 侧超界就**整个省略** `changes`（见 `document-service`），不能让它把
+ * `document.load` 的 strict 校验打挂 —— 那会让这一页直接开不出来。
+ */
+export const DOCUMENT_CHANGES_BASE_REF_MAX = 256;
+
+/** 一个带标记的正文块区间：渲染视图只能到块粒度（ARC-002 §12.4）。 */
+export const DocumentChangeBlockSchema = z.strictObject({
+  startLine: z.number().int().nonnegative(),
+  endLine: z.number().int().nonnegative(),
+  kind: z.enum(CHANGE_KINDS)
+});
+export type DocumentChangeBlock = z.infer<typeof DocumentChangeBlockSchema>;
+
+/**
+ * 被删掉的行在新版正文里**没有落点**（对应 DOM 不存在），所以只能作为旁注：
+ * `afterLine` 是它在新版里前面的那一行（-1 = 文首），`preview` 逐行截断。
+ */
+export const DocumentRemovedRunSchema = z.strictObject({
+  afterLine: z.number().int(),
+  count: z.number().int().positive(),
+  preview: z
+    .array(z.string().max(DOCUMENT_CHANGE_LINE_MAX_CHARS))
+    .max(DOCUMENT_CHANGE_PREVIEW_MAX_LINES)
+});
+export type DocumentRemovedRun = z.infer<typeof DocumentRemovedRunSchema>;
+
+export const DocumentChangesSchema = z.strictObject({
+  /** 参与对比的那一版标识（`HEAD~1` / `HEAD` / commit 前缀 + `^`），只用于文案。 */
+  baseRef: z.string().min(1).max(DOCUMENT_CHANGES_BASE_REF_MAX),
+  /** 命中上面的上限：标记只覆盖了前一部分改动。 */
+  truncated: z.boolean(),
+  blocks: z.array(DocumentChangeBlockSchema).max(DOCUMENT_CHANGES_MAX_BLOCKS),
+  removed: z.array(DocumentRemovedRunSchema).max(DOCUMENT_CHANGES_MAX_RUNS)
+});
+export type DocumentChanges = z.infer<typeof DocumentChangesSchema>;
+
+/**
  * 文档快照（AUD-001 §13.5 核实的契约形态：
  * documentUri / languageId / version / text 四字段）。
+ *
+ * `changes` 是 0.14.0 加的**可选**第五字段：只有宿主 `git:` 修订版页会带，
+ * `file:` 与普通文档压根不写这个键，所以旧载荷逐字仍然合法。
  */
 export const DocumentSnapshotSchema = z.strictObject({
   documentUri: z.string().min(1).max(2048),
   languageId: z.string().min(1).max(64),
   version: z.number().int().nonnegative(),
-  text: z.string().max(DOCUMENT_TEXT_MAX_LENGTH)
+  text: z.string().max(DOCUMENT_TEXT_MAX_LENGTH),
+  changes: DocumentChangesSchema.optional()
 });
 export type DocumentSnapshot = z.infer<typeof DocumentSnapshotSchema>;
 

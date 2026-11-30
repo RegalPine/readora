@@ -957,3 +957,187 @@
   font: inherit;
   font-size: var(--readora-font-xs);
 }
+
+/* ---------- 修订版改动标记（ARC-002 §12.4 / ARC-004 §9.4，0.14.0） ----------
+ *
+ * 本块只吃两个属性口径：`change-marks.ts` 写在顶层块上的 `data-readora-change`，
+ * 与 `code-editor-layer.ts` 交给 CodeMirror 行装饰的 `readora-code-line--*`。
+ * 取色一律走状态色与它的淡底：这里既不得出现色值也不得出现 color-mix（后者属于
+ * Token 层，见 ARC-006 §4 三层结构与 `no-hardcoded-color` 门禁）。
+ *
+ * 形态是两条物理约束的结果而不是风格：
+ * - 正文块只能到**块粒度**（源行属性只标 `document.children` 那一层），所以画成
+ *   左沿色条 + gutter 里的 `+ / ~`——这是 diff 读者的既有习惯，而整块上背景会把
+ *   行内代码、链接、引用底压脏；
+ * - 代码块只能走**不影响盒模型**的属性：静态 `pre` 与编辑器两个视图靠同一套度量
+ *   对齐（§代码编辑器接管层），加 padding / border 会让两者错位，所以行级只用
+ *   `background` 与 `box-shadow: inset`。
+ *
+ * `::before` 不与编辑层的 `::after` 抢位（ARC-009 的活动单元徽标在尾端）；伪元素
+ * 内容不进 `textContent`，所以文档内搜索与导出取帧都看不到这个符号——它只是给
+ * 眼睛的提示，能读到的事实由摘要条与标记属性承载。
+ */
+[data-readora-change="added"],
+[data-readora-change="modified"] {
+  position: relative;
+  padding-left: var(--readora-space-5);
+  border-left: 3px solid var(--readora-warning-border);
+}
+
+[data-readora-change="added"] {
+  border-left-color: var(--readora-color-success);
+}
+
+/* 符号只给文字流块：包裹型块（代码块 / 图表 / 表格滚动层）拿到伪元素就会多出一个
+ * inline 盒子把内容推歪——伪元素自己没有定位能力，只能靠绝对坐标钉在 gutter。两条规则必须
+ * 带同一个 `:is()` 限定：0.14.0 第一版只给 `+` 那条写了，结果 `~` 泄漏到代码块上，
+ * 单测（jsdom 不算层叠）全绿而浏览器里块体右移——这类差异只能由 e2e 抓。 */
+[data-readora-change]:is(h1, h2, h3, h4, h5, h6, p, blockquote, ul, ol, dl)::before {
+  content: "+";
+  position: absolute;
+  left: var(--readora-space-1);
+  top: 0.1em;
+  color: var(--readora-color-success);
+  font-family: var(--readora-font-family-mono);
+  font-size: var(--readora-font-sm);
+}
+
+[data-readora-change="modified"]:is(h1, h2, h3, h4, h5, h6, p, blockquote, ul, ol, dl)::before {
+  content: "~";
+  color: var(--readora-color-warning);
+}
+
+/* 引用与列表本身就有左边界与缩进：只换颜色，不再加一层 gutter。 */
+.readora-blockquote[data-readora-change],
+.readora-list[data-readora-change] {
+  padding-left: 1em;
+}
+
+.readora-list[data-readora-change] {
+  padding-left: 1.6em;
+}
+
+/* 分隔线没有内容面：标记画在它自己那条线上，比旁边加一根竖条更像「这一行是新的」。 */
+.readora-thematic-break[data-readora-change] {
+  padding-left: 0;
+  border-left: 0;
+  border-top: 2px solid var(--readora-warning-border);
+}
+
+.readora-thematic-break[data-readora-change="added"] {
+  border-top-color: var(--readora-color-success);
+}
+
+.readora-code-block[data-readora-change] {
+  padding-left: 0;
+  border-left: var(--readora-hairline) solid var(--readora-code-border);
+  box-shadow: inset 3px 0 0 var(--readora-warning-border);
+}
+
+.readora-code-block[data-readora-change="added"] {
+  box-shadow: inset 3px 0 0 var(--readora-color-success);
+}
+
+.readora-diagram[data-readora-change],
+.readora-table-scroll[data-readora-change],
+.readora-table[data-readora-change] {
+  padding-left: 0;
+  border-left: 0;
+  box-shadow: inset 3px 0 0 var(--readora-warning-border);
+}
+
+.readora-diagram[data-readora-change="added"],
+.readora-table-scroll[data-readora-change="added"],
+.readora-table[data-readora-change="added"] {
+  box-shadow: inset 3px 0 0 var(--readora-color-success);
+}
+
+/* 行级标记：唯一能落到行的地方。淡底与行首内描边同色，保证只改一行也看得出来。 */
+.readora-code-line--added {
+  background: var(--readora-success-background);
+  box-shadow: inset 2px 0 0 var(--readora-color-success);
+}
+
+.readora-code-line--modified {
+  background: var(--readora-warning-background);
+  box-shadow: inset 2px 0 0 var(--readora-warning-border);
+}
+
+/* ---------- 改动摘要条（ARC-005 §9） ----------
+ *
+ * 与 `readora-diagnostic-bar` 同形（同一套折叠交互），但**不复用它的 danger 底**：
+ * 诊断条说的是「渲染坏了」，这条说的是「这一版相对基线改了哪些行」，两者同时
+ * 出现时必须一眼能分开。底色取 surface-subtle 一档，删除行才落到 danger 上。 */
+.readora-change-summary {
+  margin: 0 0 var(--readora-space-6);
+  padding: var(--readora-space-2) var(--readora-space-3);
+  border: var(--readora-hairline) solid var(--readora-color-border);
+  border-left: 3px solid var(--readora-color-accent);
+  border-radius: var(--readora-radius-lg);
+  background: var(--readora-color-surface-subtle);
+  color: var(--readora-color-text-secondary);
+  font-size: var(--readora-font-md);
+}
+
+.readora-change-counts {
+  margin: 0;
+  color: var(--readora-color-text-primary);
+  font-weight: 600;
+}
+
+.readora-change-toggle {
+  margin-top: var(--readora-space-1);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--readora-color-text-secondary);
+  font: inherit;
+  font-size: var(--readora-font-sm);
+  cursor: pointer;
+}
+
+.readora-change-toggle:hover {
+  color: var(--readora-color-text-primary);
+}
+
+.readora-change-removed {
+  margin: var(--readora-space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.readora-change-removed-run {
+  margin: 0 0 var(--readora-space-2);
+}
+
+.readora-change-removed-position {
+  color: var(--readora-color-text-muted);
+  font-size: var(--readora-font-xs);
+  letter-spacing: var(--readora-tracking-label);
+}
+
+/* 旧版裸文本：等宽 + 可手选，danger 左沿说清「正文里已经没有这些行了」。 */
+.readora-change-removed-preview {
+  margin: var(--readora-space-1) 0 0;
+  padding: var(--readora-space-2);
+  border-left: 2px solid var(--readora-danger-color);
+  border-radius: var(--readora-radius-sm);
+  background: var(--readora-danger-background);
+  color: var(--readora-color-text-secondary);
+  font-family: var(--readora-font-family-mono);
+  font-size: var(--readora-font-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.readora-change-removed-more {
+  display: block;
+  margin-top: 2px;
+  color: var(--readora-color-text-muted);
+  font-size: var(--readora-font-xs);
+}
+
+/* 标记不完整（撞上块数 / 预算上限）：左沿换成 warning，与「比全了」的页区分开。 */
+.readora-change-summary[data-readora-change-truncated="true"] {
+  border-left-color: var(--readora-warning-border);
+}

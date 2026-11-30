@@ -117,11 +117,12 @@ export function containingWorkspaceFolder(
  * 文档可用的授权根集合。
  * 顺序即优先级：docDir 在前，workspace folder 在后，去重后返回。
  *
- * `localDocumentUri` 与 `path-resolver.documentDirectory` 同一口径（0.13.3）：
- * 快照虚拟文档的根 = 它源文件所在目录 + 含该源文件的 workspace folder。放大的是
- * 「这篇本地 Markdown 本来就能读自己目录」那一份面，不是新开的口子；解不出指针的
- * 虚拟协议（`untitled:`、`git:`）仍返回空集，于是与 `path-resolver` 的
- * 「当前文档没有本地目录」判定保持同一结论，不会一边能解析引用一边拒绝授权。
+ * `localDocumentUri` 与 `path-resolver.documentDirectory` 同一口径（0.13.3 / 0.13.4）：
+ * 快照虚拟文档与 `git:` 修订版的根 = 它对应的本地 Markdown 所在目录 + 含该文件的
+ * workspace folder。放大的是「这篇本地 Markdown 本来就能读自己目录」那一份面，不是
+ * 新开的口子；解不出指针的虚拟协议（`untitled:`、`vscode-vfs:`）仍返回空集，于是与
+ * `path-resolver` 的「当前文档没有本地目录」判定保持同一结论，不会一边能解析引用
+ * 一边拒绝授权。
  */
 export function authorizedRoots(
   documentUri: string,

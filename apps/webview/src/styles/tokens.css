@@ -273,6 +273,9 @@
    * 用 color-mix 掺到透明上，两套主题各自跟随，不必再写第二组色值。 */
   --readora-note-background: color-mix(in srgb, var(--readora-color-info) 14%, transparent);
   --readora-note-color: var(--readora-color-info);
+  /* 0.14.0 补上 success 这一档：修订页的「新增行」需要一个与 warning / danger 同工艺的
+   * 淡底，否则只能在业务样式里现写 color-mix，那等于开出第二条上色路径。 */
+  --readora-success-background: color-mix(in srgb, var(--readora-color-success) 12%, transparent);
   --readora-danger-background: color-mix(in srgb, var(--readora-color-danger) 12%, transparent);
   --readora-danger-color: var(--readora-color-danger);
   --readora-warning-background: color-mix(in srgb, var(--readora-color-warning) 16%, transparent);

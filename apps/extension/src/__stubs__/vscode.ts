@@ -388,6 +388,17 @@ export const writtenFiles = new Map<string, Uint8Array>();
 export const deletedFiles: string[] = [];
 
 /**
+ * 按 scheme 注册的文件系统提供者（registerFileSystemProvider 的建模）。
+ *
+ * 真机口径：`workspace.fs` 只认注册过提供者的协议 —— git 扩展给 `git:` 注册了
+ * 一个（读的就是那一版的 blob）。替身此前对一切非 `file:` 直接拒，于是
+ * 「修订版优先走 provider」这条分支在测试里永远只能命中兜底；本表让用例能
+ * 像宿主一样把某个协议真的接上（含「故意 reject 钉兜底」）。未登记的协议
+ * 仍走原来的拒绝口径，0.13.3 那课「替身不得比宿主宽容」不破。
+ */
+export const fakeFileSystems = new Map<string, { readFile(uri: Uri): Promise<Uint8Array> }>();
+
+/**
  * 文档正文的可注入来源（键为 fsPath）。
  *
  * `fileStates` 只带 size / mtime，`fs.readFile` 交回的是等长的零字节 ——
@@ -642,6 +653,10 @@ export const workspace = {
     },
     readFile(uri: Uri): Promise<Uint8Array> {
       readFileCalls.push(uri.fsPath);
+      const provider = fakeFileSystems.get(uri.scheme);
+      if (provider) {
+        return provider.readFile(uri);
+      }
       if (uri.scheme !== "file") {
         return Promise.reject(unsupportedScheme(uri.fsPath));
       }
@@ -701,6 +716,19 @@ export const workspace = {
     return {
       dispose(): void {
         configurationChangeListeners.delete(listener);
+      }
+    };
+  },
+  /** 只建模 readFile 一路（本仓读取侧唯一消费的 provider API），写入侧不支持。 */
+  registerFileSystemProvider(scheme: string, provider: unknown): StubDisposable {
+    const readFile = (provider as { readFile?: (uri: Uri) => Promise<Uint8Array> }).readFile;
+    if (typeof readFile !== "function") {
+      throw new TypeError("stub file system providers must implement readFile");
+    }
+    fakeFileSystems.set(scheme, { readFile });
+    return {
+      dispose(): void {
+        fakeFileSystems.delete(scheme);
       }
     };
   },
@@ -852,6 +880,7 @@ export function resetVscodeStub(): void {
   deletedFiles.length = 0;
   fileStates.clear();
   documentTexts.clear();
+  fakeFileSystems.clear();
   saveCalls.length = 0;
   configValues.clear();
   ignoredConfigKeys.length = 0;

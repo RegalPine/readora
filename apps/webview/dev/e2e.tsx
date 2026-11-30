@@ -27,6 +27,7 @@ import {
   READORA_ERROR_CODES,
   ReaderPreferencesSchema,
   type ConfigPatchKey,
+  type DocumentChanges,
   type DocumentEditPayload,
   type DocumentLoadPayload,
   type ExportCapturePayload,
@@ -70,6 +71,11 @@ export interface LoadInput {
   version?: number;
   languageId?: string;
   preferences?: Partial<ReaderPreferences>;
+  /**
+   * 0.14.0 的修订版对比结果：只有 `git:` 历史页会带。不省这个口子就没法在浏览器里
+   * 取证块级标记与代码行装饰——Host 那一侧的 diff 是真算的，不该在夹具里重实现一遍。
+   */
+  changes?: DocumentChanges | undefined;
 }
 
 /** 资源解析的三种剧本：成功、失败、不回复（用来验超时与降级）。 */
@@ -173,6 +179,9 @@ function toPayload(input: LoadInput, preferences: ReaderPreferences): DocumentLo
     languageId: input.languageId ?? "markdown",
     version: input.version ?? 1,
     text: input.text,
+    // 不带 changes 时连键都不写（`exactOptionalPropertyTypes` + strict 校验），
+    // 于是普通文档那批用例投出的载荷与这个特性加入前逐字相同。
+    ...(input.changes ? { changes: input.changes } : {}),
     preferences: { ...preferences, ...input.preferences }
   };
 }

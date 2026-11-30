@@ -202,9 +202,9 @@ export class WebviewManager implements vscode.Disposable {
    * 公开给自定义编辑器 provider 设置 `webview.options.localResourceRoots` 复用，
    * 于是两条面板路径（createWebviewPanel / resolveCustomEditor）授权根完全同源。
    *
-   * 快照虚拟文档（`chat-editing-snapshot-text-model:` 等带本地源指针的协议）按源文件
-   * 取根（0.13.3）：`authorizedRoots` 已是这个口径，这里的 scheme 闸门必须一起走，
-   * 否则会出现「解析得出、面板无权」的半个快照页面。
+   * 快照虚拟文档（`chat-editing-snapshot-text-model:` 等带本地源指针的协议）与 `git:`
+   * 修订版（0.13.4）按对应本地文件取根：`authorizedRoots` 已是这个口径，这里的 scheme
+   * 闸门必须一起走，否则会出现「解析得出、面板无权」的半个快照页面。
    */
   panelResourceRoots(documentUri: string): vscode.Uri[] {
     const roots = new Map<string, vscode.Uri>();

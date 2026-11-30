@@ -22,12 +22,14 @@
  */
 import { useEffect, useMemo, useRef, type RefObject } from "react";
 import type { DiagramEngine } from "@readora/diagram-core";
+import type { DocumentChanges } from "@readora/contracts";
 import {
   computeContentHash,
   renderMarkdown,
   type MarkdownRenderResult,
   type ResolvedRenderTheme
 } from "@readora/markdown-core";
+import { applyChangeMarks } from "./change-marks";
 import { createDiagramLayer, type DiagramLayer } from "./diagram-layer";
 import { createImageLayer, type ImageLayer } from "./image-layer";
 import { attachContentInteractions, type ContentInteractionHandlers } from "./interactions";
@@ -52,6 +54,14 @@ export interface MarkdownContentProps {
   diagramEngine?: DiagramEngine;
   /** 字号偏好：度量变化才需要引擎重算布局（主题变化不走这里）。 */
   fontSize?: number;
+  /**
+   * 修订版对比结果（ARC-004 §9.4，0.14.0）：只有宿主 `git:` 历史页会带。
+   *
+   * 它**不进** render effect 的依赖表：正文一个字也没变，变的只是「相对哪一版看」，
+   * 为了画标记把整层重建（图表实例、编辑器、阅读位置一起没）不成立。刷标记走下面
+   * 单独一条 effect，代码块的行级标记则由编辑器在挂载那一刻自己来取。
+   */
+  changes?: DocumentChanges | undefined;
   /**
    * 编辑模式开关（ARC-009 §7.2）。
    *
@@ -120,6 +130,7 @@ export function MarkdownContent({
   handlers,
   diagramEngine,
   fontSize,
+  changes,
   editMode = false,
   editSuspended = false,
   editResume,
@@ -142,9 +153,11 @@ export function MarkdownContent({
   const editPortRef = useRef(editPort);
   const editResumeRef = useRef(editResume);
   const textRef = useRef(text);
+  const changesRef = useRef(changes);
   editPortRef.current = editPort;
   editResumeRef.current = editResume;
   textRef.current = text;
+  changesRef.current = changes;
   engineRef.current = diagramEngine;
 
   const contentHash = computeContentHash(text);
@@ -202,7 +215,10 @@ export function MarkdownContent({
     const diagram = createDiagramLayer(engineRef.current ? { engine: engineRef.current } : {});
     // 代码编辑器层没有注入口：CodeMirror 是纯本地库，不像 mermaid 那样需要外部解析器，
     // 也没有「换引擎」的需求，所以单测靠 createEditor 参数注替身（见 code-editor-layer）。
-    const code = createCodeEditorLayer();
+    // 行级改动标记走取值函数而不是直传：懒挂载的块要等到用户滚过去那一刻才问现状。
+    const code = createCodeEditorLayer({
+      changeContext: () => ({ changes: changesRef.current ?? null, text: textRef.current })
+    });
     // 接管层只在有端口时存在，并且**只建一次**（ARC-009 §8：它在 code 层之前接管）。
     const nextEdit =
       edit ??
@@ -221,12 +237,34 @@ export function MarkdownContent({
     diagram.scan(container);
     nextEdit?.scan(container);
     code.scan(container);
+    // 重写抹掉了旧节点，标记必须随新 DOM 一起补上：只看下面那条 marks effect 会漏 ——
+    // 它的依赖里没有 text，「正文变了但版本与 changes 字面没变」时不会重跑。
+    // 读 ref 而不把 changes 塞进依赖表：见 §8，这条 effect 的依赖集是刻意收窄的。
+    applyChangeMarks(container, changesRef.current ?? null);
     onRendered?.(result);
   }, [documentId, result, version, onRendered]);
 
   useEffect(() => {
     handlersRef.current = handlers;
   }, [handlers]);
+
+  /**
+   * 块级改动标记（0.14.0）：只刷属性，不重排 DOM。
+   *
+   * 它必须是两条路径之一能覆盖的：正文重写时在 render effect 尾部就地补上，
+   * 「正文未变但换了基线」时由本 effect 刷。本 effect 照搬 render 那道版本闸门：
+   * 迟到的旧快照既然改不动正文，也不许改得动标记。
+   */
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) {
+      return;
+    }
+    if (writtenDocumentIdRef.current === documentId && version < writtenVersionRef.current) {
+      return;
+    }
+    applyChangeMarks(container, changes ?? null);
+  }, [changes, documentId, version]);
 
   useEffect(() => {
     const container = containerRef.current;

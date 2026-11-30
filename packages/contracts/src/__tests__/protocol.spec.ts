@@ -4,6 +4,9 @@
  */
 import { describe, expect, it } from "vitest";
 import {
+  DOCUMENT_CHANGE_LINE_MAX_CHARS,
+  DOCUMENT_CHANGE_PREVIEW_MAX_LINES,
+  DOCUMENT_CHANGES_MAX_BLOCKS,
   DOCUMENT_TEXT_MAX_LENGTH,
   EXPORT_HTML_MAX_CHARS,
   EXPORT_REQUEST_ID_MAX_LENGTH,
@@ -556,5 +559,157 @@ describe("document.edit（F12 写回通道）", () => {
     } as unknown as { version: number });
     expect(bad.success).toBe(false);
     expect(bad.error?.code).toBe(READORA_ERROR_CODES.INVALID_PAYLOAD);
+  });
+});
+
+describe("document.load 的 changes 字段（0.14.0 修订版标记）", () => {
+  const CHANGES = {
+    baseRef: "HEAD~1",
+    truncated: false,
+    blocks: [{ startLine: 3, endLine: 5, kind: "modified" }],
+    removed: [{ afterLine: 5, count: 2, preview: ["旧行一", "旧行二"] }]
+  };
+
+  it("不带 changes 的旧载荷逐字仍然合法（新字段是可选，不是迁移）", () => {
+    const result = parsePayload<DocumentLoadPayload>("document.load", LOAD_PAYLOAD);
+    expect(result.ok).toBe(true);
+    // 还得钉到「键不存在」：开了 exactOptionalPropertyTypes 后，View 侧
+    // `'changes' in payload` 与「键在但值为 undefined」不是一回事，不能逼调用方去猜。
+    if (result.ok) {
+      expect("changes" in result.value).toBe(false);
+    }
+  });
+
+  it("带 changes 通过，且四段字段原样透传给 View", () => {
+    const result = parsePayload<DocumentLoadPayload>("document.load", {
+      ...LOAD_PAYLOAD,
+      changes: CHANGES
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.changes).toEqual(CHANGES);
+    }
+  });
+
+  it("kind 只认 added / modified：deleted 不是块级标记的合法值", () => {
+    // 被删的行在新版正文里没有落点（对应 DOM 不存在），它只能住在 removed 里。
+    // 放过一个 "deleted" 就是允许 View 去猜它该涂在哪一块。
+    expect(
+      parsePayload("document.load", {
+        ...LOAD_PAYLOAD,
+        changes: { ...CHANGES, blocks: [{ startLine: 1, endLine: 1, kind: "deleted" }] }
+      }).ok
+    ).toBe(false);
+  });
+
+  it("strict：blocks / removed 里的未知键一律拒", () => {
+    expect(
+      parsePayload("document.load", {
+        ...LOAD_PAYLOAD,
+        changes: { ...CHANGES, blocks: [{ startLine: 1, endLine: 1, kind: "added", html: "<b>" }] }
+      }).ok
+    ).toBe(false);
+    expect(
+      parsePayload("document.load", {
+        ...LOAD_PAYLOAD,
+        changes: { ...CHANGES, base: "HEAD~1" }
+      }).ok
+    ).toBe(false);
+  });
+
+  it("上限三条各自生效：块数、预览行数、单行长度", () => {
+    expect(
+      parsePayload("document.load", {
+        ...LOAD_PAYLOAD,
+        changes: {
+          ...CHANGES,
+          blocks: Array.from({ length: DOCUMENT_CHANGES_MAX_BLOCKS + 1 }, (_, index) => ({
+            startLine: index,
+            endLine: index,
+            kind: "added"
+          }))
+        }
+      }).ok
+    ).toBe(false);
+    expect(
+      parsePayload("document.load", {
+        ...LOAD_PAYLOAD,
+        changes: {
+          ...CHANGES,
+          removed: [
+            {
+              afterLine: 0,
+              count: DOCUMENT_CHANGE_PREVIEW_MAX_LINES + 1,
+              preview: Array.from({ length: DOCUMENT_CHANGE_PREVIEW_MAX_LINES + 1 }, () => "x")
+            }
+          ]
+        }
+      }).ok
+    ).toBe(false);
+    expect(
+      parsePayload("document.load", {
+        ...LOAD_PAYLOAD,
+        changes: {
+          ...CHANGES,
+          removed: [{ afterLine: 0, count: 1, preview: ["x".repeat(DOCUMENT_CHANGE_LINE_MAX_CHARS + 1)] }]
+        }
+      }).ok
+    ).toBe(false);
+  });
+
+  it("行号基序钉住：负 startLine 拒、非整数拒，而 afterLine = -1 是合法形态（文首）", () => {
+    expect(
+      parsePayload("document.load", {
+        ...LOAD_PAYLOAD,
+        changes: { ...CHANGES, blocks: [{ startLine: -1, endLine: 2, kind: "added" }] }
+      }).ok
+    ).toBe(false);
+    expect(
+      parsePayload("document.load", {
+        ...LOAD_PAYLOAD,
+        changes: { ...CHANGES, blocks: [{ startLine: 1.5, endLine: 2, kind: "added" }] }
+      }).ok
+    ).toBe(false);
+    expect(
+      parsePayload("document.load", {
+        ...LOAD_PAYLOAD,
+        changes: { ...CHANGES, removed: [{ afterLine: -1, count: 1, preview: ["首行被删"] }] }
+      }).ok
+    ).toBe(true);
+  });
+
+  it("倒挂区间不在 Schema 判：endLine < startLine 与 document.edit 同一口径", () => {
+    // 区间是否合理只有 Host（和它手里的行数）知道，这里逼一次 .refine 只会把
+    // 「标记位置不对」降级成格式错误，View 拿不到可分支的终态。
+    expect(
+      parsePayload("document.load", {
+        ...LOAD_PAYLOAD,
+        changes: { ...CHANGES, blocks: [{ startLine: 9, endLine: 2, kind: "added" }] }
+      }).ok
+    ).toBe(true);
+  });
+
+  it("baseRef 必填且不得为空：拿不到基线就整个字段一起省略，而不是发一个空标记", () => {
+    expect(
+      parsePayload("document.load", { ...LOAD_PAYLOAD, changes: { ...CHANGES, baseRef: "" } }).ok
+    ).toBe(false);
+    expect(
+      parsePayload("document.load", {
+        ...LOAD_PAYLOAD,
+        changes: { ...CHANGES, baseRef: "x".repeat(257) }
+      }).ok
+    ).toBe(false);
+    expect(
+      parsePayload("document.load", {
+        ...LOAD_PAYLOAD,
+        changes: { blocks: CHANGES.blocks, removed: [], truncated: false }
+      }).ok
+    ).toBe(false);
+  });
+
+  it("document.update 继承同一个字段（快照通道不两套 schema）", () => {
+    expect(
+      parsePayload("document.update", { ...LOAD_PAYLOAD, changes: CHANGES }).ok
+    ).toBe(true);
   });
 });

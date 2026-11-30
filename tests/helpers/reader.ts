@@ -9,7 +9,7 @@
  * 这里立刻编译不过，而不是等用例在浏览器里报 undefined。
  */
 import { expect, type Page } from "@playwright/test";
-import type { MessageType } from "@readora/contracts";
+import type { DocumentChanges, MessageType } from "@readora/contracts";
 import type {
   E2EHost,
   NavigateScript,
@@ -22,6 +22,8 @@ export interface DocInput {
   text: string;
   documentUri?: string;
   version?: number;
+  /** 修订页的对比结果（0.14.0）：不给就是普通文档，载荷里不出现这个键。 */
+  changes?: DocumentChanges;
 }
 
 declare global {

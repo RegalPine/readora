@@ -7,7 +7,8 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
-import type { DocumentLoadPayload } from "@readora/contracts";
+import type { DocumentChanges, DocumentLoadPayload } from "@readora/contracts";
+import { CHANGE_ATTRIBUTE } from "../../content/change-marks";
 import type { MarkdownRenderResult, RenderRequest } from "@readora/markdown-core";
 import { fakeBridge, okResult } from "../../content/__tests__/test-support";
 import { ReadingCanvas, fileNameOf } from "../ReadingCanvas";
@@ -276,5 +277,49 @@ describe("M3 资源与交互装配", () => {
     fireEvent.click(main.querySelector<HTMLElement>(".readora-image") as HTMLElement);
     expect(document.querySelector(".readora-lightbox")).toBeNull();
     expect(main.querySelector(".readora-inline-note")).not.toBeNull();
+  });
+});
+
+describe("修订版改动（0.14.0）", () => {
+  const CHANGES: DocumentChanges = {
+    baseRef: "HEAD",
+    truncated: false,
+    blocks: [{ startLine: 2, endLine: 2, kind: "added" }],
+    removed: [{ afterLine: 1, count: 1, preview: ["旧行"] }]
+  };
+
+  it("载荷带 changes：摘要条出现在正文之前，标记透传到正文块上", () => {
+    const { main } = setup(
+      payloadFor({ text: "# 章节\n\n正文\n", changes: CHANGES, version: 0 })
+    );
+    const summary = main.querySelector(".readora-change-summary");
+
+    expect(summary?.textContent).toContain("1 added · 1 removed vs HEAD");
+    expect(main.querySelectorAll(`[${CHANGE_ATTRIBUTE}]`)).toHaveLength(1);
+    expect(main.querySelector(`[${CHANGE_ATTRIBUTE}="added"]`)?.textContent).toBe("正文");
+    // 顺序：摘要条说的是「这一页相对哪一版」，要排在正文之前。
+    expect(summary?.compareDocumentPosition(main.querySelector(".readora-document") as Node)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING
+    );
+  });
+
+  it("载荷不带 changes：既没有摘要条也没有标记", () => {
+    const { main } = setup(payloadFor({ text: "# 章节\n\n正文\n" }));
+
+    expect(main.querySelector(".readora-change-summary")).toBeNull();
+    expect(main.querySelectorAll(`[${CHANGE_ATTRIBUTE}]`)).toHaveLength(0);
+  });
+
+  it("零改动但确实比过两版：摘要条给出明说，不静消失", () => {
+    const { main } = setup(
+      payloadFor({
+        text: "# 章节\n\n正文\n",
+        version: 0,
+        changes: { ...CHANGES, blocks: [], removed: [] }
+      })
+    );
+
+    expect(main.querySelector(".readora-change-counts")?.textContent).toBe("No line changes vs HEAD");
+    expect(main.querySelectorAll(`[${CHANGE_ATTRIBUTE}]`)).toHaveLength(0);
   });
 });

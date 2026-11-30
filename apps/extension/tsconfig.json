@@ -2,7 +2,10 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "lib": ["ES2022"],
-    "types": ["node", "vscode"]
+    // @types/vscode 只声明 `declare module "vscode"`，无全局符号，
+    // 由 28 处 `import * as vscode from "vscode"` 经模块解析命中即可；
+    // 列进 types 会把软依赖变成硬入口点，装不上时整仓报红。
+    "types": ["node"]
   },
   "include": ["src/**/*.ts", "vitest.config.mts"]
 }

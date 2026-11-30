@@ -12,8 +12,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import type { DiagramEngine } from "@readora/diagram-core";
+import type { DocumentChanges } from "@readora/contracts";
 import type { MarkdownRenderResult, RenderRequest, ResolvedRenderTheme } from "@readora/markdown-core";
 import { MarkdownContent, type MarkdownContentProps } from "../MarkdownContent";
+import { CHANGE_ATTRIBUTE } from "../change-marks";
 import { CODE_EDITOR_HOST_CLASS } from "../code-editor/code-editor-layer";
 import type { ContentInteractionHandlers } from "../interactions";
 import { fakeDiagramEngine, fakeHandlers } from "./test-support";
@@ -43,7 +45,23 @@ interface Input {
   handlers?: ContentInteractionHandlers;
   diagramEngine?: DiagramEngine;
   fontSize?: number;
+  /** 0.14.0：git 修订页才有这一项，普通文档恒为 undefined（键都不写）。 */
+  changes?: DocumentChanges | undefined;
   onRendered?: (result: MarkdownRenderResult) => void;
+}
+
+/** 一份带块间空行的最小正文：实测源行范围 `H1 0:0 / P 2:2 / P 4:4`。 */
+const CHANGE_TEXT = "# 标题\n\n正文一\n\n正文二\n";
+
+function changesOf(
+  blocks: ReadonlyArray<readonly [number, number, "added" | "modified"]> = [[2, 2, "added"]]
+): DocumentChanges {
+  return {
+    baseRef: "HEAD",
+    truncated: false,
+    blocks: blocks.map(([startLine, endLine, kind]) => ({ startLine, endLine, kind })),
+    removed: []
+  };
 }
 
 function propsFor(input: Input): MarkdownContentProps {
@@ -57,6 +75,7 @@ function propsFor(input: Input): MarkdownContentProps {
     handlers: input.handlers ?? fakeHandlers(),
     ...(input.diagramEngine ? { diagramEngine: input.diagramEngine } : {}),
     ...(input.fontSize === undefined ? {} : { fontSize: input.fontSize }),
+    ...(input.changes ? { changes: input.changes } : {}),
     ...(input.onRendered ? { onRendered: input.onRendered } : {})
   };
 }
@@ -351,5 +370,65 @@ describe("附加层编排", () => {
     expect(wrapper?.classList.contains("readora-diagram--dark")).toBe(true);
     expect(wrapper?.classList.contains("readora-diagram--light")).toBe(false);
     expect(fake.mountCalls).toHaveLength(1);
+  });
+});
+
+describe("改动标记投递", () => {
+  it("changes 落进 DOM：相交的顶层块被标记，其余块不带属性", () => {
+    const { container } = setup({
+      version: 1,
+      text: CHANGE_TEXT,
+      changes: changesOf([[2, 2, "added"]])
+    });
+    const [h1, ...paragraphs] = Array.from(container.children) as HTMLElement[];
+
+    expect(paragraphs[0]?.getAttribute(CHANGE_ATTRIBUTE)).toBe("added");
+    expect(h1?.hasAttribute(CHANGE_ATTRIBUTE)).toBe(false);
+    expect(paragraphs[1]?.hasAttribute(CHANGE_ATTRIBUTE)).toBe(false);
+  });
+
+  it("正文未变但换了基线：标记刷新而 DOM 不重排", () => {
+    const { container, rerender } = setup({
+      version: 1,
+      text: CHANGE_TEXT,
+      changes: changesOf([[2, 2, "added"]])
+    });
+    const tail = container.querySelector("p + p");
+    expect(renderCalls.count).toBe(1);
+
+    rerender(
+      <MarkdownContent
+        {...propsFor({ version: 2, text: CHANGE_TEXT, changes: changesOf([[4, 4, "modified"]]) })}
+      />
+    );
+    // 产物一致 → render effect 短路不走重写；标记靠独立那条 effect 刷上去。
+    expect(renderCalls.count).toBe(1);
+    expect(container.querySelector("p + p")).toBe(tail);
+    expect(tail?.getAttribute(CHANGE_ATTRIBUTE)).toBe("modified");
+    // 上一轮的标记必须被擦掉，不能与新的共存。
+    expect(container.querySelector("p")?.hasAttribute(CHANGE_ATTRIBUTE)).toBe(false);
+  });
+
+  it("迟到的旧快照改不动正文，也改不动标记", () => {
+    const { container, rerender } = setup({
+      version: 2,
+      text: CHANGE_TEXT,
+      changes: changesOf([[2, 2, "added"]])
+    });
+
+    rerender(
+      <MarkdownContent
+        {...propsFor({ version: 1, text: CHANGE_TEXT, changes: changesOf([[4, 4, "modified"]]) })}
+      />
+    );
+    const paragraphs = Array.from(container.querySelectorAll("p")) as HTMLElement[];
+    expect(paragraphs[0]?.getAttribute(CHANGE_ATTRIBUTE)).toBe("added");
+    expect(paragraphs[1]?.hasAttribute(CHANGE_ATTRIBUTE)).toBe(false);
+  });
+
+  it("普通文档不带 changes：一个标记属性都不会出现", () => {
+    const { container } = setup({ version: 1, text: CHANGE_TEXT });
+
+    expect(container.querySelectorAll(`[${CHANGE_ATTRIBUTE}]`)).toHaveLength(0);
   });
 });

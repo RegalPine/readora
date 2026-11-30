@@ -15,7 +15,8 @@
  * 但这条只约束「按文件名自动选编辑器」：宿主带显式 viewType 打开时不经过它 ——
  * 0.13.2 之前 Qoder 的会话编辑快照（`chat-editing-snapshot-text-model:`）就是这样
  * 涌进来的，于是 `readSnapshot` 抛错 + 宿主一条次生断言崩溃。现在这类 URI 按源
- * 指针读到它所代表的那篇本地 Markdown（`document/snapshot-pointer.ts`）。
+ * 指针读到它所代表的那篇本地 Markdown；`git:` 修订版也一样（0.13.4，按查询串里的
+ * `{path, ref}` 取那一版的字节），见 `document/snapshot-pointer.ts`。
  * 文本编辑器没有被剥夺：右键「打开方式」随时可切回，用户自己配的
  * `workbench.editorAssociations` 优先级高于本声明。
  *
@@ -35,8 +36,8 @@ interface ReadoraCustomDocument extends vscode.CustomDocument {
 export interface CustomEditorDependencies {
   /**
    * 读文档快照（含超限预校验）；失败即 reject，宿主显示打开失败。
-   * 非 `file:` 的虚拟文档由实现自己处理（模型优先、其次源指针），本层不加判断：
-   * 「这篇文档的正文从哪里来」只有一个权威，不留第二个分叉点。
+   * 非 `file:` 的虚拟文档由实现自己处理（模型优先、其次源指针、再次 Git 修订版），
+   * 本层不加判断：「这篇文档的正文从哪里来」只有一个权威，不留第二个分叉点。
    */
   readSnapshot(uri: vscode.Uri): Promise<DocumentSnapshot>;
   sessions: SessionManager;

@@ -14,7 +14,10 @@ import { describe, expect, test, vi } from "vitest";
 vi.mock("vscode", async () => await import("../__stubs__/vscode"));
 
 import type * as vscode from "vscode";
+import { DOCUMENT_CHANGES_BASE_REF_MAX } from "@readora/contracts";
 import {
+  gitRevisionPointerForRef,
+  gitRevisionSource,
   localDocumentUri,
   snapshotSourceUri
 } from "../document/snapshot-pointer";
@@ -164,9 +167,167 @@ describe("localDocumentUri：目录与字节基准的唯一入口", () => {
     expect(localDocumentUri(encodedSnapshotUri()).scheme).toBe("file");
   });
 
+  test("git 修订版换成指针 path 对应的本地路径（0.13.4）", () => {
+    const local = localDocumentUri(gitRevisionUri("HEAD"));
+    expect(local.scheme).toBe("file");
+    expect(local.path).toBe(GIT_PATH);
+  });
+
   test("解不出指针的虚拟协议保持原样，下游拒绝口径不变", () => {
     const untitled = asUri(Uri.parse("untitled:Untitled-1.md"));
     expect(localDocumentUri(untitled)).toBe(untitled);
     expect(localDocumentUri(untitled).scheme).toBe("untitled");
+  });
+});
+
+/* ------------------------- git 修订版指针（0.13.4） ------------------------- */
+
+/**
+ * 真机日志那条 URI：path 段与查询串里的 path 同形，中文在 JSON 里被再编码一层。
+ * `gitRevisionQuery` 直接把查询串塞进 `with`，给的形态与宿主 `Uri.parse` 后的真实
+ * URI 一致（query 已解码）；双重编码形态由 `gitRevisionUri` 钉（本仓替身不解码 query，
+ * 两种入口都要认是 0.13.3 定下的口径）。
+ */
+const GIT_PATH = "/poc/reports/POC-07-实验报告.md";
+const GIT_PATH_ENCODED =
+  "/poc/reports/POC-07-%E5%AE%9E%E9%AA%8C%E6%8A%A5%E5%91%8A.md";
+
+function gitRevisionQuery(query: string): vscode.Uri {
+  return asUri(Uri.parse(`git:${GIT_PATH_ENCODED}`).with({ query }));
+}
+
+function gitRevisionUri(ref: string, path = GIT_PATH_ENCODED): vscode.Uri {
+  return gitRevisionQuery(JSON.stringify({ path, ref }));
+}
+
+describe("gitRevisionSource：宿主修订版指针", () => {
+  test("真机形态：{path, ref} 解出 file: 基准，中文两层编码都剥掉", () => {
+    const revision = gitRevisionSource(gitRevisionUri("HEAD"));
+    expect(revision).not.toBeNull();
+    expect(revision!.uri.scheme).toBe("file");
+    expect(revision!.uri.path).toBe(GIT_PATH);
+    expect(revision!.ref).toBe("HEAD");
+  });
+
+  test("ref 空串是合法形态（暂存区 index 那一版），不会被当缺失", () => {
+    expect(gitRevisionSource(gitRevisionUri(""))?.ref).toBe("");
+  });
+
+  test("query 已是现成 JSON（宿主 parse 后形态）也认", () => {
+    const decoded = asUri(
+      Uri.parse(`git:${GIT_PATH_ENCODED}`).with({
+        query: JSON.stringify({ path: GIT_PATH, ref: "b3f1a2c" })
+      })
+    );
+    const revision = gitRevisionSource(decoded);
+    expect(revision?.uri.path).toBe(GIT_PATH);
+    expect(revision?.ref).toBe("b3f1a2c");
+  });
+
+  test("整段 JSON 再编码一层（替身 / URI.from 复活件形态）也认", () => {
+    const encoded = asUri(
+      Uri.parse(
+        `git:${GIT_PATH_ENCODED}?${encodeURIComponent(
+          JSON.stringify({ path: GIT_PATH_ENCODED, ref: "HEAD" })
+        )}`
+      )
+    );
+    expect(gitRevisionSource(encoded)?.uri.path).toBe(GIT_PATH);
+  });
+
+  test("path 段带 query / fragment 不进基准：解出的源一律清掉它们", () => {
+    const revision = gitRevisionSource(gitRevisionUri("HEAD", `${GIT_PATH}#s1`));
+    expect(revision?.uri.toString()).not.toContain("#");
+    expect(revision?.uri.query).toBe("");
+    expect(revision?.uri.fragment).toBe("");
+  });
+
+  test("Windows 盘符形态：path 留在 URI 空间（/C:/…）", () => {
+    const revision = gitRevisionSource(gitRevisionUri("HEAD", "/C:/poc/reports/read.md"));
+    expect(revision?.uri.path).toBe("/C:/poc/reports/read.md");
+  });
+
+  test("拒绝清单：非 git 协议 / path 缺失或相对 / ref 非串 / 非法 JSON / 非 Markdown / 超长", () => {
+    const candidates: [string, vscode.Uri][] = [
+      ["非 git 协议塞同名键", encodedSnapshotUri(JSON.stringify({ path: GIT_PATH, ref: "HEAD" }))],
+      ["缺 path", gitRevisionQuery(JSON.stringify({ ref: "HEAD" }))],
+      ["path 是相对路径", gitRevisionQuery(JSON.stringify({ path: "reports/read.md", ref: "HEAD" }))],
+      ["ref 非字符串", gitRevisionQuery(JSON.stringify({ path: GIT_PATH, ref: { hash: "x" } }))],
+      ["非法 JSON", gitRevisionQuery("{not json}")],
+      ["path 不是 Markdown", gitRevisionQuery(JSON.stringify({ path: "/poc/a.png", ref: "HEAD" }))],
+      ["超长查询串", gitRevisionQuery(JSON.stringify({ path: GIT_PATH, ref: "x".repeat(5_000) }))]
+    ];
+    for (const [name, uri] of candidates) {
+      expect(gitRevisionSource(uri), name).toBeNull();
+    }
+  });
+});
+
+/* --------------------- 基线 URI 拼接（0.14.0 改动标记） --------------------- */
+
+describe("gitRevisionPointerForRef：把修订版指针换成另一个版本", () => {
+  const queryOf = (uri: vscode.Uri): Record<string, unknown> =>
+    JSON.parse(uri.query) as Record<string, unknown>;
+
+  test("只换 ref：path 段与其余查询键原样留着（宿主 parse 后的现成 JSON 形态）", () => {
+    const hostForm = asUri(
+      Uri.parse(`git:${GIT_PATH_ENCODED}`).with({
+        query: JSON.stringify({ path: GIT_PATH, ref: "HEAD", repo: "/poc" })
+      })
+    );
+    const base = gitRevisionPointerForRef(hostForm, "HEAD^");
+    expect(base).not.toBeNull();
+    expect(base!.scheme).toBe("git");
+    // path 段一字未动：`toString()` 重编码后仍是宿主那串百分号形态（provider 靠它定位文件）。
+    expect(base!.toString()).toContain(GIT_PATH_ENCODED);
+    expect(queryOf(base!)).toEqual({ path: GIT_PATH, ref: "HEAD^", repo: "/poc" });
+  });
+
+  test("path 值仍是百分号编码的形态（真机日志那种）也拼得出，不把编码再剥一层", () => {
+    // `parseRevisionPointer` 只**解一次**码给目录基准用，record 里那串保持宿主原样；
+    // provider 拿到的查询串因此与宿主自己写的逐字相同，只多了 `^`。
+    const base = gitRevisionPointerForRef(gitRevisionUri("HEAD"), "HEAD^");
+    expect(base).not.toBeNull();
+    expect(queryOf(base!)).toEqual({ path: GIT_PATH_ENCODED, ref: "HEAD^" });
+    expect(base!.toString()).toContain(GIT_PATH_ENCODED);
+  });
+
+  test("不猜宿主：未知键不能被丢，中文路径不能被再编码", () => {
+    const base = gitRevisionPointerForRef(
+      asUri(
+        Uri.parse(`git:${GIT_PATH_ENCODED}`).with({
+          query: JSON.stringify({ path: GIT_PATH, ref: "HEAD", staged: true, extra: "~" })
+        })
+      ),
+      "b3f1a2c^"
+    );
+    expect(queryOf(base!)).toEqual({
+      path: GIT_PATH,
+      ref: "b3f1a2c^",
+      staged: true,
+      extra: "~"
+    });
+  });
+
+  test("拒绝清单：非修订版 / 同版本 / 空 ref / 超载荷上限", () => {
+    const uri = gitRevisionUri("HEAD");
+    const rejects: [string, vscode.Uri | null][] = [
+      ["同版本不必重读", gitRevisionPointerForRef(uri, "HEAD")],
+      ["空 ref 不是一版", gitRevisionPointerForRef(uri, "")],
+      ["超上限不进载荷", gitRevisionPointerForRef(uri, "r".repeat(DOCUMENT_CHANGES_BASE_REF_MAX + 1))],
+      ["非 git 协议", gitRevisionPointerForRef(encodedSnapshotUri(), "HEAD^")],
+      ["解不出指针", gitRevisionPointerForRef(asUri(Uri.parse("untitled:Untitled-1.md")), "HEAD^")]
+    ];
+    for (const [name, outcome] of rejects) {
+      expect(outcome, name).toBeNull();
+    }
+  });
+
+  test("上限内的长 ref 仍可用（边界不是拍脑袋定的）", () => {
+    const base = gitRevisionPointerForRef(
+      gitRevisionUri("HEAD"),
+      "r".repeat(DOCUMENT_CHANGES_BASE_REF_MAX)
+    );
+    expect(queryOf(base!).ref).toHaveLength(DOCUMENT_CHANGES_BASE_REF_MAX);
   });
 });

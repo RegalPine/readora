@@ -11,14 +11,17 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderMarkdown } from "@readora/markdown-core";
+import type { DocumentChanges } from "@readora/contracts";
 import {
   CODE_EDITOR_HOST_CLASS,
   CODE_EDITOR_ROOT_MARGIN,
   CODE_EDITOR_STATE_ATTRIBUTE,
+  changeMarksExtension,
   createCodeEditorLayer,
   stripTrailingNewline,
   type CodeEditorInit,
-  type CodeEditorLayer
+  type CodeEditorLayer,
+  type ChangeContext
 } from "../code-editor/code-editor-layer";
 import type { ObserverHandle } from "../viewport";
 
@@ -81,7 +84,7 @@ function mountDocument(text: string): HTMLElement {
 
 function setup(
   text: string,
-  options: { failFirst?: boolean; observer?: boolean } = {}
+  options: { failFirst?: boolean; observer?: boolean; changeContext?: () => ChangeContext | null } = {}
 ): Harness {
   const container = mountDocument(text);
   const inits: CodeEditorInit[] = [];
@@ -128,7 +131,8 @@ function setup(
       destroys.push(destroy);
       measures.push(requestMeasure);
       return { destroy, requestMeasure };
-    }
+    },
+    ...(options.changeContext ? { changeContext: options.changeContext } : {})
   });
 
   return { container, layer, inits, hosts, observed, activate, destroys, measures };
@@ -326,5 +330,72 @@ describe("尾部换行裁剪", () => {
     expect(code?.textContent?.endsWith("\n")).toBe(true);
     // 静态视图里这块是三行；削掉尾部换行后编辑器的文档模型同样三行。
     expect(stripTrailingNewline(code?.textContent ?? "").split("\n")).toHaveLength(3);
+  });
+});
+
+describe("行级改动标记", () => {
+  /** 改到文件第 4 行：落在第一块（围栏 2:6 → 正文 3、4、5）的编辑器第 2 行。 */
+  const CHANGES: DocumentChanges = {
+    baseRef: "HEAD",
+    truncated: false,
+    blocks: [{ startLine: 4, endLine: 4, kind: "modified" }],
+    removed: []
+  };
+
+  it("changeContext 交出对比结果时，init.marks 带上编辑器行号", () => {
+    const {
+      container,
+      layer,
+      inits
+    } = setup(CODE_DOC, {
+      observer: false,
+      changeContext: () => ({ changes: CHANGES, text: CODE_DOC })
+    });
+    layer.scan(container);
+
+    expect(inits[0]?.marks).toEqual([{ line: 2, kind: "modified" }]);
+    // 其余三块与这一行无关：空表而不是 undefined，挂载替身才能按整张 init 断言。
+    expect(inits.slice(1).every((init) => init.marks.length === 0)).toBe(true);
+  });
+
+  it("取数发生在挂载那一刻而不是 scan 时：懒挂载要等到用户滚过来才问现状", () => {
+    const context = vi.fn((): ChangeContext => ({ changes: CHANGES, text: CODE_DOC }));
+    const { container, layer, inits, activate } = setup(CODE_DOC, { changeContext: context });
+
+    layer.scan(container);
+    expect(context).not.toHaveBeenCalled();
+
+    activate(container.querySelector(".readora-code-block") as HTMLElement);
+    expect(context).toHaveBeenCalledTimes(1);
+    expect(inits[0]?.marks).toEqual([{ line: 2, kind: "modified" }]);
+  });
+
+  it("普通文档没有 changeContext：marks 恒为空表，行为与接上这个特性前逐字相同", () => {
+    const { container, layer, inits } = setup(CODE_DOC, { observer: false });
+    layer.scan(container);
+
+    expect(inits).toHaveLength(4);
+    for (const init of inits) {
+      expect(init.marks).toEqual([]);
+    }
+  });
+
+  it("问得到上下文但没有对比基准（changes 为 null）也是空表", () => {
+    const {
+      container,
+      layer,
+      inits
+    } = setup(CODE_DOC, {
+      observer: false,
+      changeContext: () => ({ changes: null, text: CODE_DOC })
+    });
+    layer.scan(container);
+
+    expect(inits[0]?.marks).toEqual([]);
+  });
+
+  it("空标记表不往扩展链里塞东西", () => {
+    // 零改动块占绝大多数：这里返回空数组扩展，CM 会直接剔除，不进入 facet 计算。
+    expect(changeMarksExtension([])).toEqual([]);
   });
 });

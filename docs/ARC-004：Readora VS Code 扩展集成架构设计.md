@@ -4,7 +4,7 @@
 |---|---|
 | 文档编号 | ARC-004 |
 | 文档名称 | VS Code 扩展集成架构设计 |
-| 文档版本 | 1.6.1 |
+| 文档版本 | 1.7.0 |
 | 文档状态 | Final |
 | 所属产品 | Readora |
 | 关联文档 | PRD-001、PRD-002、ARC-001、ARC-002、ARC-003、ARC-009（就地编辑） |
@@ -424,6 +424,33 @@ interface DocumentService {
 > `snapshot-pointer.spec.ts`（两种 query 形态 + 拒绝清单）、`snapshot-document.spec.ts`
 > （provider 端到端的身份 / 根 / 越界 / 模型优先四条）。
 
+> **1.6.2 修订（0.13.4，`git:` 修订版入表）**：上面那三条现在扩为**四条**，新增一级是宿主内置 Git
+> 扩展的修订版 URI：历史版本（时间线 /「打开修订版」/ 差异侧）以
+> `git:/…md?{"path":"…","ref":"HEAD"}` 带显式 viewType 进到 provider，selector 同样拦不住。实测现场
+> 是 0.13.3 的用户日志：同一篇带中文名的 md 被 `ref` 为 `HEAD` 与空串两种形态各撞一次
+> `DOCUMENT_UNREADABLE` + 宿主次生断言。
+>
+> 这一级与前三条有一个实质差别：**`git:` 的 FileSystemProvider 已注册给扩展进程**，所以能拿到
+> `ref` 那一版的真实字节 —— 先拿**原 URI** 走 `fs.readFile`，读不到（仓库失效、ref 被回收、无 git
+> 扩展）才退到工作树文件，两边都读不到才 `DOCUMENT_UNREADABLE`，且消息把宿主那串、指针路径与
+> `ref` 三个名字都报出来。两道闸门（字节预检 + UTF-8 fatal + 字符数上限）与 `file:` 分支共用同一
+> 份实现，不允许只在其中一边生效。**「未落盘的模型优先」只属于兜底那一级**：这一页的语义是「`ref`
+> 那一版长什么样」，拿工作区的未保存内容顶替 HEAD 会把历史页变成工作区副本。
+>
+> 硬约束一字不改：`documentUri` 仍是那串 `git:`（所以 Edit 对历史版本天然只读，ARC-009 §7.2 的
+> `scheme !== "file"` 一路照旧回 `TARGET_INVALID`）、`version` 固定取快照空间的 `0`（宿主不为 `git:`
+> 同步模型，没有可比对的计数线）。拒绝清单仍比放行清单重要：只有 `scheme === "git"`、`path` 是
+> 绝对路径、`ref` 是字符串（允许空串 —— 1.7.0 按实测更正：那是**暂存区（index）那一版**，即
+> `git show :path`，不是工作树）且路径是 Markdown 才接管，**其余协议塞同名键
+> 也不算**（钉在 `snapshot-pointer.spec.ts` 的「非 git 协议」那一条）。manifest `selector[].scheme`
+> 仍只列 `file`：本轮只修「已被送进来」这条路，不抢 Git 历史 / 差异视图的默认编辑器资格。
+>
+> 已登记偏差：兜底一级交回的是工作树当前内容而非 `ref` 那一版，只在读不到真字节时发生（README
+> v0.13.4）。护栏：`snapshot-document.spec.ts` 的「git 修订版读取」组（provider 字节优先 / 工作树
+> 兜底 / 未落盘模型优先 / 三名字报错 / 体积闸门 / 端到端身份与资源根）；测试替身为此补上
+> `registerFileSystemProvider`（只建模 `readFile` 一路）—— 不补就只能永远命中兜底，「修订版优先」
+> 这条分支在测试里等于不存在。
+
 ---
 
 ## 6. Reader Session Manager
@@ -824,6 +851,60 @@ sequenceDiagram
 4. **不防抖**：写回是低频、用户显式提交的动作（blur / `Ctrl+Enter`），与 §9.3 第一条说的「文件变化防抖」不是同一回事 —— 后者防的是高频变更事件风暴。
 5. **拒收不得丢输入**：`readora.edit.stale` 时 View 必须保留用户已输入的文本并进入 conflict 态（ARC-009 §5.4）。静默丢弃用户输入是不可接受的失败模式。
 
+### 9.5 修订版差异载荷（0.14.0 新增）
+
+§5.4 的第四级让 `git:` 页面拿到 `ref` 那一版的**真字节**；本节让它多说一句话：「这一版相对基线改了哪几行」。
+需求不是新机制而是补回一个信息缺口——Git 内置编辑器有 +/- 侧栏，而 readora 接管的修订版页只有正文。
+
+**为什么 diff 只能算在 Host**：View 拿不到仓库（也不该拿到），而「相对上一版」这个事实只能由两版字节
+共同决定。Host 已经能读两版（同一个 `git:` provider，只换查询串里的 `ref`），所以这一层不需要
+`vscode.git` API、不需要 `spawn` 子进程、不需要新增任何权限。地基是 §5.4 那条取证：git 扩展拼的是
+`git show --textconv ${ref}:${relPath}`，`ref` **原样进入**（只有 `~` / `~N` 两种哨兵形态会被改写），
+所以 `HEAD~1`、`<sha>^` 这类基线版本本来就打得开。
+
+**基线选择（`baseRefOf`）**：
+
+| 宿主给的 `ref` | 这一页的语义 | 基线取 | 于是标记画的是 |
+|---|---|---|---|
+| `HEAD` | 最近一次提交 | `HEAD^` | 这笔提交新增 / 改动的行 |
+| 空串 `""` | **暂存区（index）那一版**（`git show :path`） | `HEAD` | 已暂存而尚未提交的改动 |
+| `<sha>` / `HEAD~2` / 分支名 | 任意可解析的 rev | `${ref}^` | 该版本相对其父提交的改动 |
+
+空串那一行是 1.7.0 的更正（§5.4 的 1.6.2 注记原来写成「= 工作树修订」）。它不只是措辞：拿错基线
+就把「工作树 vs 上一版」的 +/- 画在了一个写着「暂存」的标签页上，而**标错位置比不标更坏**。
+
+**载荷形态**（`DocumentSnapshotSchema` 的第五个字段，**可选**）：
+
+```typescript
+interface DocumentChanges {
+  baseRef: string;                          // 上面那张表算出来的基线标识，摘要条直接念它
+  truncated: boolean;                        // 标记是否不完整（撞上块数 / 运行数 / preview 上限）
+  blocks: Array<{ startLine; endLine; kind: "added" | "modified" }>;
+  removed: Array<{ afterLine; count; preview: string[] }>;
+}
+```
+
+| 项 | 规定 |
+|---|---|
+| 行号基 | **0 基、闭区间、`after`（即屏幕上那一版）文件的绝对行**，与 ARC-002 §12.3 的源行属性同一基序。两版的行号坐标系不同，所以必须明记它属于 `after` —— `removed` 拿的是 `after` 里的一个锚点（`afterLine`，`-1` = 文首）而不是它自己在 `before` 的行号，因为那一行在屏幕上已经不存在了 |
+| 上限 | `DOCUMENT_CHANGES_MAX_BLOCKS = 500`、`DOCUMENT_CHANGES_MAX_RUNS = 200`、`DOCUMENT_CHANGE_PREVIEW_MAX_LINES = 20`、`DOCUMENT_CHANGE_LINE_MAX_CHARS = 200`、`DOCUMENT_CHANGES_BASE_REF_MAX = 256`。五个常量定义在 `packages/contracts`，Host 截断与 Schema 上限**读同一份数字** |
+| 为什么上限是硬需求 | `webview-manager.validate()` 对 `document.load` 是 strict 校且**失败即 throw**：一个越界字段就让整页白屏。所以边界必须在 Host 侧预防，不能靠 View 拒收。倒挂区间（`endLine < startLine`）故意**不在 Schema 判**，与 `document.edit` 同口径（ARC-009 §5.1） |
+| 分组规则 | 一段改动区 = 被公共行夹住的一串 delete / insert。区内**含删除就算 `modified`**，否则 `added`；`removed` 的锚点取整个区之前那一行。区内两种顺序都可能出现（LCS 平票取哪边不是语义差别），所以不得靠「先看有没有紧邻删除」那类顺序假设写代码 |
+| 降级一（预算） | 剥掉公共前后缀后中段仍大到 LCS 的 DP 表超 `DIFF_MAX_DP_CELLS = 400 万` → `diffRevisions` 交回 `null` → 载荷里**整个省略 `changes` 键**。宁可退化为 0.13.4 的「只有正文」，也不能让一次打开文档变成几十秒卡顿与几百 MB 临时表 |
+| 降级二（截断） | 撞上块数 / 运行数 / preview 上限 → 截前一段并置 `truncated = true`。这时标记是真的只是不完整 —— 与「diff 退化成一团糟」是两种状态，得让 View 分得出来（摘要条左沿换 warning + 文案缀 `(partial)`） |
+| 不标的两级兜底 | `readGitRevision` 退到「未落盘模型」或「工作树字节」时**一律不标**：那一页已经是工作树内容了，再拿 `ref^` 当基线画出的 +/- 讲的是另一件事 |
+| 无改动 | 两版逐字相同时交回**空结果而不是省略**（`truncated: false`、`blocks: []`、`removed: []`）——「比过了，没改」与「算不出」必须分得开，摘要条因此零改动也要出现 |
+| 协议面 | **零消息变更**（仍 18 条）、零新命令 / 贡献点 / when 条件。只是在已有的 `document.load` 快照上多一个可选字段，`DocumentLoadPayloadSchema = DocumentSnapshotSchema.extend({preferences})` 因此自动透传，`document.update` 继承同一个字段（快照通道不搞两套 Schema） |
+| 与 Edit 的关系 | 不新增任何写回能力：`scheme !== "file"` 一路照旧回 `TARGET_INVALID`（ARC-009 §7.2），修订版页仍然是只读 |
+
+**护栏**：`packages/contracts/src/__tests__/protocol.spec.ts` 的 changes 组 9 条（旧载荷逐字仍合法、
+`kind` 只认两值、strict 拒未知键、上限三条、基序钉住、倒挂不在 Schema 判、`baseRef` 不得为空、
+`document.update` 继承同一字段）+ `apps/extension/src/__tests__/revision-diff.spec.ts` 16 条（分类 / 降级 /
+**重建断言**）+ `snapshot-document.spec.ts` 的「git 修订版页的 changes（0.14.0）」组 9 条（三种 ref 各自
+的基线、四个降级出口、穿过首帧 strict 闸门）。重建断言那一组是行号基序的唯一诚实判据：拿 diff 结果
+去**重建** `before`（从 `after` 剔除新增行、按锚点插回 preview），重建不出即行号错 —— 它比手写期望行号
+强，因为手写只能证明「我以为的两个口径互相一致」。
+
 ---
 
 ## 10. 资源 URI 转换
@@ -1198,6 +1279,8 @@ ARC-004 负责：
 | 1.5.0 | E9 编辑手册：§4.5 新增单键 `?`（编辑模式开启时打开手册）并将「为什么不进 `contributes.keybindings`」那一段改写为同时覆盖 `e` 与 `?` 两条。同 §18.7：**登记处在本篇，因为 ARC-009 §7.1 把键位登记设成了这两个键位的前置条件**。消息仍 18 条，本篇其余章节零改动 |
 | 1.6.0 | F10-004 决策**反转**：`contributes.customEditors.priority` 由 `option` 改为 `default`，readora 成为 `.md` / `.markdown` 的默认打开方式。动机是修掉 option 形态下唯一一条实现侧无法收拾的缺陷（原生面包屑切同级文件不继承编辑器类型，公开 API 无接管点）。§4.4 加 1.6.0 注记并写明两项护栏（「打开方式」可切回、`workbench.editorAssociations` 优先于本声明）；命令与右键菜单全部保留。零协议变更（消息仍 18 条）、零 Webview 代码改动 |
 | 1.6.1 | 补丁级：§5.4 补「宿主虚拟文档的源指针」三条读取分支与两条硬约束。动机是 0.13.2 真机日志里的崩溃链（Qoder 用 `chat-editing-snapshot-text-model:` 带显式 viewType 打开 → `fs.readFile` 失败 → `DOCUMENT_UNREADABLE` → 宿主次生断言崩溃）。零协议变更（消息仍 18 条）、零 Schema 变更、零 Webview 代码；改动全在 Host 读取与资源基准两处 |
+| 1.6.2 | 补丁级：§5.4 读取分支从三条扩为四条，新增 `git:` 修订版指针（`{"path", "ref"}`）。动机是 0.13.3 真机日志里同一类崩溃的另一家协议（Git 历史版本带显式 viewType 进 provider → 同样的 `DOCUMENT_UNREADABLE` + 宿主次生断言）。与 1.6.1 不同的一点：git 的文件系统已注册给扩展进程，所以本轮能读那一版的真字节（读不到才退工作树）。零协议变更（消息仍 18 条）、零 Schema 变更、零 Webview 代码、manifest selector 仍只列 `file`（不抢历史/差异视图的默认资格） |
+| 1.7.0 | 新增 §9.5 修订版差异载荷（0.14.0 的 +/- 标记）：Host 读两版真字节算行级 diff，`DocumentSnapshot` 多一个**可选** `changes` 字段；同时更正 §5.4 的 1.6.2 注记中一处与实现不符的口径（`ref` 空串是暂存区 index，不是工作树）。零消息变更（仍 18 条）、零新命令 / 贡献点 / when 条件、零 manifest 变化、`localResourceRoots` 与 CSP 一字未改；Schema 只动一处（新增可选字段，旧载荷逐字仍合法） |
 
 ### 18.2 1.1.0 修订内容
 
@@ -1295,5 +1378,46 @@ ARC-004 负责：
    相同的原因）。
 4. 资源基准三处同步落到源文件目录（`path-resolver` / `boundary` / `panelResourceRoots`），口径登记在
    ARC-008 §5.1（1.4.5）；本篇 §10 只引用不重复。
+
+### 18.10 1.6.2 修订内容
+
+补丁级（随 0.13.4 出包），动机还是一条真机崩溃链而不是新需求（用户日志 2026-11-30，Readora 0.13.3）：
+
+1. §5.4 的读取分支由三条扩为四条：`file:` / 宿主已同步模型 / `source` 指针 / `git:` 修订版指针。
+   新增一级不是「把拒绝改成放行」：它的判据同样收紧（只有 `scheme === "git"` 且 `path` 绝对、
+   `ref` 为字符串、路径是 Markdown 才接管），其余虚拟协议塞同名键仍进不了这一级。
+2. 本轮是三个虚拟协议里**第一个能拿到真字节**的：`git:` 的 FileSystemProvider 由宿主内置 Git 扩展
+   注册给扩展进程，所以先读 `ref` 那一版、失败才退工作树；而 1.6.1 那级只有「磁盘当前内容」可拿，
+   因此它的偏差（before / after 同形）仍然保留，本轮另登记一条更窄的兜底偏差。
+3. 两条硬约束一字未改：文档身份仍是宿主那串 URI（所以 `git:` 页面不开放写回）、版本基准仍是
+   投递给 View 的那一份（`git:` 固定 0）。资源基准三处（`path-resolver` / `boundary` /
+   `panelResourceRoots`）靠同一个 `localDocumentUri` 自动跟上，本轮没动那三处代码一行。
+4. 本篇**未新增任何消息、命令、贡献点或 when 条件**，manifest selector 仍只列 `scheme: "file"`；
+   Webview 侧零代码。测试替身补上 `registerFileSystemProvider`（只建模 `readFile` 一路）是为了
+   消掉「替身比宿主宽容」那一类假阴性，不是扩权限。
+
+### 18.11 1.7.0 修订内容
+
+特性级（随 0.14.0 出包），动机是用户提的一句「没法标记修改记录 +/- 吗」：
+
+1. 新增 §9.5（修订版差异载荷）。它是 1.6.1 / 1.6.2 两条补丁的自然下游：那两轮负责把 `git:` 页
+   **打开**，本轮负责让它**多说一句改了哪里**。对比落在 Host 新文件 `document/revision-diff.ts`，
+   它是纯字符串进、纯区间出，不碰 VS Code API 也不认识 Markdown。
+2. **一次 Schema 变更，但向后兼容**：`DocumentSnapshotSchema` 新增可选 `changes`，`document.load` /
+   `document.update` 共用同一个快照 Schema。旧载荷不带该键时**逐字仍然合法**（有用例钉住），
+   所以这不是协议迁移。消息仍 18 条，未新增任何命令与贡献点。
+3. 新增一条 `fs.readFile` 调用（读基线那一版），走同一个 provider、同一串 `git:`、同一个 `path`。
+   安全面的完整口径登记在 ARC-008 §14.6 与 ADR-008-12（基线 URI 只换 `ref`、不换 `path`），
+   本篇不重复；一句话版本：**新能力没带新授权**。
+4. **更正一处旧口径**（§5.4 的 1.6.2 注记）：`ref` 空串不是「工作树修订」而是**暂存区（index）那一版**
+   （`git show :path`；git 扩展自己就用空 ref 表示已暂存的内容）。原句在 0.13.4 不影响任何结论（那一轮
+   只判「是不是字符串」），但 0.14.0 要拿它选基线，错了就会把 +/- 算到另一个版本上去，所以上下文
+   与本篇同步改写（护栏：`snapshot-pointer.spec.ts` 的「ref 空串是合法形态」与
+   `snapshot-document.spec.ts` 的「暂存页基线是 HEAD」两条）。
+5. 三个降级原则写进正文而不是只留在代码里：算不出就**整个省略键**（不是空数组）、撞上限就
+   **显式声明 `truncated`**（不是默默截）、兜底到工作树时**不标**。三者共享同一句话：宁可不标，
+   不可标错。
+6. **未变更项**：§5.4 的读取四级判据本身、§7 面板创建与 `localResourceRoots`、§8 消息表、§11 错误码、
+   §14 生命周期均一字未改；`verify-vsix` 的入口清单无变化。
 
 **文档状态：Final。**

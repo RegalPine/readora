@@ -2,6 +2,7 @@
  * 阅读画布（ARC-005 §9；M3 接入资源解析、图表与 Lightbox）。
  *
  * 结构：DocumentHeader（Frontmatter 属性卡片，无属性时不渲染）→
+ * ChangeSummary（git 修订版的改动摘要条，载荷没带 changes 时不渲染）→
  * MarkdownContent（正文 + 附加层）→
  * 诊断提示条（只呈现 error 级，页内可折叠，不弹 Host 通知）→ Lightbox 覆盖层。
  * M5 起阅读偏好改由 `<html>` 上的三个变量生效（PRD-003 §11.4），本层不再写内联样式；
@@ -21,6 +22,7 @@ import type {
 import type { MarkdownRenderResult, OutlineItem } from "@readora/markdown-core";
 import { Lightbox } from "../content/lightbox";
 import { DocumentHeader } from "./DocumentHeader";
+import { ChangeSummary } from "./ChangeSummary";
 import { useTheme } from "./theme-context";
 import { MarkdownContent } from "../content/MarkdownContent";
 import type { ImageActivationRequest } from "../content/interactions";
@@ -179,6 +181,13 @@ export function ReadingCanvas({
           properties={rendered?.metadata.properties ?? []}
         />
 
+        {/*
+         * `changes` 只由宿主 `git:` 修订版页交出（ARC-004 §9.4）：普通文档这个键
+         * 根本不存在，摘要条也就不出现 —— 这里不做「空数组也画一条」的兜底，
+         * 那条 0 改动的横幅只会让人以为正文该有标记却没有。
+         */}
+        {payload.changes ? <ChangeSummary changes={payload.changes} /> : null}
+
         {errors.length > 0 ? (
           <section
             className="readora-diagnostic-bar"
@@ -210,6 +219,7 @@ export function ReadingCanvas({
           documentUri={payload.documentUri}
           version={payload.version}
           text={payload.text}
+          changes={payload.changes}
           theme={theme}
           handlers={handlers}
           fontSize={preferences.fontSize}

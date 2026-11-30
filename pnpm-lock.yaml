@@ -48,6 +48,9 @@ importers:
         specifier: workspace:*
         version: link:../../packages/design-tokens
     devDependencies:
+      '@types/node':
+        specifier: ^24.10.0
+        version: 24.19.2
       '@types/vscode':
         specifier: ^1.95.0
         version: 1.146.0

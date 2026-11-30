@@ -73,7 +73,8 @@ function stripQueryAndFragment(reference: string): string {
  * 0.13.3 起先过一层 `localDocumentUri`：宿主用 `chat-editing-snapshot-text-model:`
  * 这类虚拟协议打开一篇本地 Markdown 时，正文读得到（document-service 按源指针回落），
  * 目录也必须跟着落到源文件所在目录 —— 否则同一个快照页面上 `../assets/logo.png`
- * 会全部解析失败，而它在 `file:` 页面上是好的（ARC-008 §5.1）。身份不变：这里只回答
+ * 会全部解析失败，而它在 `file:` 页面上是好的（ARC-008 §5.1）。0.13.4 起同一层
+ * 也接 `git:` 修订版（落到检出文件所在目录）。身份不变：这里只回答
  * 「落在本地文件系统的哪里」，不回答「这篇文档是谁」。
  */
 export function documentDirectory(documentUri: string): vscode.Uri | null {

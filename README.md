@@ -2899,6 +2899,124 @@ ARC-008 **1.4.5**（§5.1 新增「虚拟文档的解析基准」注记；§20.1
 ARC-006 / ARC-007 / ARC-009 / IMP-002 / IMP-003` 本轮未改；`apps/extension/README.md`（市场侧 Details 页）
 也未改 —— 快照可读性不是对外能力面，市场页那篇连就地编辑都还没提。
 
+### 发布 · v0.13.4（宿主 `git:` 历史版本不再炸：修订版指针读那一版的字节）
+
+用户诉求仍是一段真机日志（Qoder 0.13.3，2026-11-30）：从 Git 时间线打开
+`git:/…/POC-07-实验报告.md?{"path":"…","ref":"HEAD"}` 报 `Cannot read document: …`，栈落在
+`DocumentService.readVirtualSnapshot` → `readSnapshot` → `ReadoraCustomEditorProvider.resolveCustomEditor`，
+紧接着宿主一条 `Assertion Failed: Argument is undefined or null`；同一份日志里第二条的 `ref` 是空串
+（工作树修订）。**这不是上一轮的漏网，而是它点名后刻意没接的一家** —— `git:` 当时就写在
+`snapshotSourceUri` 的拒绝清单里并跑过单测（「宁可少接管，不可多放行」）。本轮把它从「报错不崩」
+推进到「真读那一版」。
+
+根因与快照那条共用同一个入口，但机制反过来，这决定了本轮能走多远：
+
+- **manifest 同样拦不住这条路**（0.13.3 已坐实）：selector 的 `scheme` 只约束「按文件名自动选编辑器」，
+  宿主带**显式 viewType** 打开（历史视图、恢复会话、沿用上次编辑器）时 `git:` 一样进到 `resolveCustomEditor`。
+- **但 `git:` 是读得到字节的**：与 `chat-editing-snapshot-text-model:` 的关键差别在于，宿主内置 Git 扩展把它的
+  FileSystemProvider **注册给了扩展进程**，`vscode.workspace.fs.readFile(gitUri)` 拿到的就是 `ref` 那一版的
+  blob；而快照协议只活在渲染进程。0.13.3 及之前根本没试这条路，在指针解析那一步就判了死。
+
+**这一轮改的仍全在 Host 读取与指针解析，零协议变更（消息仍 18 条）、零 Schema 变更、零 Webview 代码、
+零 manifest 变更**：
+
+- `snapshot-pointer.ts` 新增**第二家协议** `gitRevisionSource`：只认 `scheme === "git"` 且查询串是
+  `{"path": 绝对路径, "ref": 字符串}`、`path` 落在 `/` 下且是 Markdown 的形态（`ref` 允许空串 = 工作树修订，
+  但必须是字符串）。判据取 URI 自身的 scheme、**不信查询串自述**，比 0.13.3 那一家（`scheme` 自述 + `source`
+  双重校验）更紧；其余协议塞同名键也不接管。`localDocumentUri` 同时是两条指针的唯一出口
+  （`snapshotSourceUri(uri) ?? gitRevisionSource(uri)?.uri ?? uri`），所以资源基准那三处（`path-resolver` /
+  `boundary` / `panelResourceRoots`）**一行没改就跟上** —— 本轮也确实没改。
+- `readSnapshot` 的分支由三条扩为**四条**，新增 `readGitRevision`：先用宿主那串 `git:` URI 走 `workspace.fs`
+  读那一版 → 读不到才退工作树（磁盘字节，其次未落盘模型）→ 两边都读不到才 `DOCUMENT_UNREADABLE`，且消息把
+  **三个名字**都报出来（宿主标签页那串 / 指针路径 / `ref`）。两道体积与编码闸门抽成 `decodeSnapshotBytes`，
+  与源指针那一级共用，`git:` 分支绕不过 `DOCUMENT_TOO_LARGE`。
+- **身份照旧不换**（0.13.3 那条硬约束原样适用于新一级）：交给 View 的 `documentUri` 仍是 `git:` 那串，
+  `version` 取快照空间的 0。所以历史页的 Edit 天然关 —— `edit-service` 里
+  `schemeOf(payload.documentUri) !== "file"` → `TARGET_INVALID` 这条既有判定本轮一字未动。
+- **中途改过一次语义，这是本轮最该记的一笔**：初版把「未落盘模型优先」放在修订版字节之前，于是正在编辑的
+  工作区内容会顶掉 HEAD 历史页 —— 本轮要修的正是这类页面，不能把它修成另一种页面。终版口径是
+  「**字节优先，只有兜底那一级才看 dirty 模型**」，并补两条用例分别钉住两个方向。
+- `__stubs__/vscode.ts` 补 `registerFileSystemProvider`（只建模 `readFile` 一路）。上一轮的教训是「替身不得
+  比宿主宽容」，本轮是它的反面：**替身若不认 provider，「修订版优先」这一支在测试里等于不存在**，绿灯只
+  证明了兜底路径。这是补保真度，不是扩权限。
+
+已实现的取证（新增 15 条，另把一条既有用例改成三段式）：
+
+- `snapshot-pointer.spec.ts` **23 → 31**：`gitRevisionSource` 组 7 条（真机形态两层百分号编码含中文、
+  `ref` 空串是合法形态、query 现成 JSON 与整段再编一层两种形态都要认、`path` 带的 query / fragment 要清掉、
+  Windows 盘符留在 URI 空间、拒绝清单逐条）+ `localDocumentUri` 走 git 一条。
+- `snapshot-document.spec.ts` **10 → 17**：新组「git 修订版读取（0.13.4）」7 条 —— git 文件系统在场时
+  **一次磁盘都不读**且身份仍是 `git:` 那串 / 无 git 文件系统退工作树（`readFileCalls` 两条各归各的）/
+  修订版读不到时未落盘模型优先（`toHaveLength(1)`）/ **修订版读得到时不被未落盘编辑顶替** / 两边都读不到
+  报三名字 / 超字节预检 `DOCUMENT_TOO_LARGE` / 走真实 `createReaderApplication` 端到端（身份 + 授权根落
+  `file:///poc/reports` + 越界引用照旧 `RESOURCE_DENIED`）。
+- 旧的「解不出指针仍早报 `DOCUMENT_UNREADABLE`」用例改为三段并列：`untitled:` / 快照协议塞 `git:` 源 /
+  **非 git 协议塞 `{path, ref}` 同名键** —— 0.13.3 的拒绝口径一字不破，谁放宽谁红。
+
+已知偏差（不得对外宣称修好了）：
+
+- **兜底那一级交回的是工作树内容，不是 `ref` 那一版**。宿主 Git 扩展不在场（未启用、非仓库、`ref` 已失效、
+  provider 抛错）时页面照样打得开，但标签写着 HEAD、正文是工作区 —— 这是「宁可读到也不摆空面板」的取舍，
+  不等于 diff 语义已实现。
+- **历史页正文的相对引用按当前工作树解析**：图片与附件目录取指针 `path` 的目录，而不是那一版仓库里的资源树。
+  已被删掉的文件走既有的加载失败 / `RESOURCE_DENIED` 口径，不会静默换成别处的同名文件。
+- 时间线里的**差异视图不是本轮场景**：那是宿主自己的 `DefaultDiffEditor`，Readora 不参与，也没为它做任何事。
+- 快照分支 0.13.3 那条「同一请求 before / after 同形」的偏差原样保留，本轮既没能力也没打算修它。
+
+未纳入（不得对外宣称）：
+
+- **未在本机 Qoder / VS Code 里装包实测**：与 0.13.3 同一条限制 —— 仓库里没有 harness 能造出宿主的 `git:`
+  路径（e2e 跑的是浏览器里的 Webview bundle，扩展进程不在场），护栏只能做到 vscode 替身级。装包验证请手动
+  「Install from VSIX」选 `apps/extension/readora-0.13.4.vsix`，再从 Git 时间线打开一篇 `.md` 的历史版本；
+  `pnpm install:check` 会动用户已有的扩展安装，未授权不跑
+- **未改 `contributes.customEditors.selector`**：不去抢 Git 历史 / 差异视图的默认编辑器资格，本轮只让
+  「已经落到我们手里的 URI」读得出来。取舍而非遗漏。
+- **`scripts/verify-vsix.mjs` 的 marker 清单本轮仍一字未加**（沿用 0.13.3 的口径：函数名会被 mangle，
+  不值得让产物层门禁依赖 `minify: false`），改用两枚 vsix 的一次性产物对拍做实证，见下条
+- `apps/extension/README.md`（市场侧 Details 页）未改 —— 理由与 0.13.3 相同：虚拟文档的可读性不是对外能力面
+
+门禁（本机当次实跑）：
+
+- eslint 零输出 **EXIT=0**；typecheck 7 包 Done；`pnpm test` **2 056 条 / 99 文件**全绿（contracts **47** /
+  design-tokens **63** / diagram-core **119** / markdown-core **342** / extension **415** / webview **1 070**），
+  较 0.13.3 多的正是 extension 那 **15** 条
+- `pnpm test:e2e` **170 条**（e2e 125 / security 31 / integration 14）——**首跑 9 条超时红，空机复跑 170 全绿、
+  flaky 0**。首跑那 9 条不落在这轮改动上：当时我并行开着 24-worker 的 vitest，e2e 自己的 4 worker 在抢 CPU，
+  红灯集中在 `media.spec.ts`（图表 4 条）与 `semantics.spec.ts`（脚注 / CSV / 尺寸属性 4 条）加 1 条
+  `integration/session.spec.ts`，形态全是 `Test timeout of 30000ms exceeded` 或时序阈值差之毫厘
+  （缩放停在 `1` 而非 `1.25`、滚动进度 `888 < 900`），没有一条与 `git:` 读取相关。同一污染下 perf 首跑还报出
+  medium P95 1 500 ms、主题切换 209.6 ms 两个超标读数，复跑即回绿。按既有「并发抖动」口径判为**读数污染
+  而非回归** —— 但这条判断只在复跑全绿时才成立，单次红不许这样归因。
+- `pnpm visual:check` **EXIT=1，且与 0.13.3 那一次逐条差异行完全相同**（`diff` 两份日志的 `  - /…` 行零输出）：
+  **72 处 = token CRLF↔LF 漂移 62 处（与 `tests/visual/baseline.json` 里 62 处 `\r` 一一对应）+ 10 档截图 sha
+  全不符**。上一节写的「12 处 + 10 档」是按截断输出的粗略归纳，实际数以本节为准。本轮没动任何样式，
+  `main.css` / `main.js` 的 sha 与 0.13.3 逐字节相同，这批漂移与本轮无关；**仍未跑 `visual:update`**，
+  那 62 处换行符该单独一轮归因
+- `pnpm perf` **EXIT=0**：small 4 482 B P50 **37** / P95 **49 ms**（阈值 300）、medium 123 338 B P50 408 /
+  P95 **479 ms**（阈值 800）、large 410 304 B P50 1 325 / P95 1 565 ms；主题切换 **118.3 ms**（≤150）、
+  目录定位 **65.7 ms**（≤100）、普通文档刷新 **15 ms**（≤300）、中型文档刷新 567 ms（参考）；资源泄漏探针
+  DOM 节点 **27 962**（= 基线）、堆 **195.5 → 195.5 MB**。`reports/performance-report.md` 被脚本重写为本机读数
+- `pnpm package` **EXIT=0** → `readora-0.13.4.vsix` **39 files / 1 547 077 B（1.48 MB）**；`pnpm verify`
+  **EXIT=0**，**33 条 `OK` / 0 `MISS`**（marker 逐条 HIT、smoke 注册 **9/9 命令**、27 woff2、`url()` 全部包内
+  解析）、`SIZE vsix 1510.8 kB`、`main.js 2330.0 kB`（预算 2 458 kB）
+- **产物内容实证**（两枚 vsix 解包对拍，`.tmp-evidence/019-evidence.mjs`，字面 `indexOf` 计数）：
+  `gitRevisionSource` 在 0.13.4 **x3**、0.13.3 **x0**；`ref "` **x1 / x0**；`"git"` **x1 / x0**；
+  `" (source "` **x4 / x3**（多出的那一处正是 `readGitRevision` 的三名字 label）。反向对照证明判据有鉴别力：
+  `localDocumentUri` **x4 / x4**、`snapshotSourceUri` **x3 / x3** 一字未变；`"HEAD"` **x0 / x0**（产物里不该有它，
+  夹具专用）。`dist/extension.js` **1 738 952 → 1 742 608 B（+3 656）**，sha256 前缀 `35730353ec4c4383` vs
+  `28bd9536f75cc9fc`；而 `main.js` sha256 `4b868cf9…`、`main.css` sha256 `1c5fc46b…` **两版逐字节相同** ——
+  这组 sha 本身就是「零 Webview、零样式」的证明。两枚 vsix sha256 分别 `a0fc19ea…561eaf`（0.13.3）/
+  `56dd4933…78697c65`（0.13.4）
+- 盘上 vsix 现状：0.11.0 / 0.12.0 / 0.12.1 / 0.13.1 / 0.13.2 / 0.13.3 / 0.13.4 七枚（`*.vsix` 不入库，
+  缺哪枚只能回源码重打复现）
+
+口径登记：ARC-004 **1.6.2**（§5.4 读取分支由三条扩为四条，并加 1.6.2 注记写明「修订版字节优先于未落盘模型」
+这条顺序及其理由；§18.1 补 1.6.2 行；新增 §18.10 记动机日志、provider 建模缺口，以及两条硬约束一字未改）、
+ARC-008 **1.4.6**（§5.1 注记：`localDocumentUri` 现在多认一条 `git:` 修订版指针，接管判据是 URI 自身 scheme
+而非查询串自述，故比 1.4.5 更紧；**未新增任何 scheme / 根目录类型 / 威胁清单项**，§6 边界与 §6.3 符号链接检查
+照原样在新基准之上再判一次；§20.11 登记「修订版正文的相对引用按当前工作树解析」这条能力偏差）。
+`PRD-001 / PRD-002 / PRD-003 / ARC-002 / ARC-005 / ARC-006 / ARC-007 / ARC-009 / IMP-002 / IMP-003` 本轮未改。
+
 ## 环境偏差登记（IMP-001 §3.3）
 
 规范参考版本为 Node 26.x / pnpm 12.x；本仓库当前按实际开发环境推进：

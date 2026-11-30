@@ -90,6 +90,7 @@ export const COLOR_COMPONENT_TOKEN_NAMES = [
   // 状态色派生的柔和底：语义色直接当大面积底色会刺眼，掺透明后两套主题各自跟随
   "--readora-note-background",
   "--readora-note-color",
+  "--readora-success-background",
   "--readora-danger-background",
   "--readora-danger-color",
   "--readora-warning-background",
