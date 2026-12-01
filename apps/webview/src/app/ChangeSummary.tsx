@@ -1,5 +1,5 @@
 /**
- * 改动摘要条（ARC-005 §9；PRD-003 §4.6，0.14.0）。
+ * 改动摘要条（ARC-005 §7.5；PRD-003 §17.3，0.14.0）。
  *
  * 正文上的 `data-readora-change` 只能标**还存在**的行。被删掉的内容在新版正文里
  * 没有对应的节点，无处落标记（ARC-002 §12.4），所以那部分事实只能由这条旁注承载：
@@ -31,8 +31,9 @@ export interface ChangeSummaryProps {
  * 删除块的位置文案。
  *
  * `afterLine` 是契约里的 0 基绝对行号，且语义是「这些行原本紧跟在哪一行之后」，
- * `-1` 表示文件最前。面向人的行号一律 1 基，所以这里 +1 —— 全仓只有这一处做
- * 基序换算，因为它是**给人读**的，而 diff 与标记是**给 DOM 对**的。
+ * `-1` 表示文件最前。面向人的行号一律 1 基，所以这里 +1 —— 全仓只有两处做这一
+ * 基序换算（另一处是 `content/change-rail.ts` 的 `railSegmentLabel`），因为它们是
+ * **给人读**的，而 diff 与标记是**给 DOM 对**的。
  */
 function positionLabel(afterLine: number): string {
   if (afterLine < 0) {

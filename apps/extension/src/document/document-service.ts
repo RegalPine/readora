@@ -83,7 +83,7 @@ function decodeSnapshotBytes(bytes: Uint8Array, label: string): string {
 /**
  * 基线标识：宿主给的 `ref` 空串是**暂存区那一版**，它的上一版就是 HEAD（于是这一页
  * 画的是「已暂存的改动」）；其余形态取父提交 —— `HEAD` → `HEAD^`，commit 号 → `<sha>^`。
- * 拼接能成立靠的是上一模块取证的那条：ref 原样进 `git show`（ARC-004 §9.4）。
+ * 拼接能成立靠的是上一模块取证的那条：ref 原样进 `git show`（ARC-004 §9.5）。
  * 真正拼不出 / 读不到都在 `revisionChangesOf` 里降级，不在这里拒绝。
  */
 function baseRefOf(ref: string): string {

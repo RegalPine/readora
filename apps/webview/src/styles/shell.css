@@ -89,6 +89,13 @@
   scroll-margin-top: var(--readora-navigation-offset, 5rem);
 }
 
+/* 改动轨的点击落在正文块上而不是标题上（PRD-003 §17.4），所以同一道预留要覆盖到
+ * 顶层块本身（ARC-007 §5.4）：否则点一段改在文档中部的改动，正文会正好顶在视口
+ * 上沿、藏进顶栏与快速条底下。机制仍由 CSS 承担，逻辑侧不算像素（与上面那条同一口径）。 */
+.readora-document > * {
+  scroll-margin-top: var(--readora-navigation-offset, 5rem);
+}
+
 /* ---------- 目录面板（ARC-007 §6.1 / PRD-002 §5.1） ---------- */
 
 .readora-outline-panel {

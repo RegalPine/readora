@@ -61,6 +61,11 @@ const TEXT_PAIRS: Array<readonly [string, string]> = [
 /**
  * 承担 1.4.11 非文本义务的边界：焦点环与控件状态色。
  *
+ * `success` 是 0.14.0 加进来的：修订版页的「新增」标记拿它画左沿色条与 `+`（ARC-002
+ * §12.4 / PRD-003 §17.1），与 warning / danger 同为「状态色当图形用」（§14.1 最后
+ * 一条），不能因为它以前只出现在 diff 语法高亮里就不进矩阵 —— 矩阵漏一个，
+ * 那个色值就是无门禁的。
+ *
  * `border-strong` 不在这一组里：它按 PRD-003 §4.2/§4.3 固定为 #c2c7cf / #434850，
  * 用于引用左轨、代码块与表格分隔线这类「有文字或色块在旁边才成立」的容器边界，
  * 本身不是识别控件的唯一线索；把它拉到 3:1 会同时改掉四篇文档的色板表。
@@ -70,6 +75,7 @@ const NON_TEXT_PAIRS: Array<readonly [string, string]> = [
   ["focus", "canvas"],
   ["focus", "surface"],
   ["accent", "canvas"],
+  ["success", "canvas"],
   ["warning", "canvas"],
   ["danger", "canvas"]
 ];

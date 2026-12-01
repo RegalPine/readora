@@ -1,5 +1,5 @@
 /**
- * 修订版改动标记层（ARC-002 §12.4 / ARC-004 §9.4，0.14.0）。
+ * 修订版改动标记层（ARC-002 §12.4 / ARC-004 §9.5，0.14.0）。
  *
  * 输入是 Host 算好交下来的 `changes`（`ref` 那一版相对基线改了哪些**行**），输出是
  * DOM 上的一个属性：`data-readora-change="added | modified"`。画成什么样归 CSS，
@@ -12,7 +12,9 @@
  *    一个字与整段重写，在正文上长得一样。唯一能到行级的是代码块：它内部的行号是
  *    编辑器自己给的（见 `codeLineMarks`），不依赖源行属性。
  * 2. **被删掉的行在 DOM 里不存在**。新版正文没有那一行，就没有任何节点可以挂标记，
- *    所以 `removed` 不走这条路，它进改动摘要条的清单（`app/ChangeSummary.tsx`）。
+ *    所以 `removed` 不走这条路，它进改动摘要条的清单（`app/ChangeSummary.tsx`）；
+ *    改动轨要画它时只能拿 `afterLine` 去找一个**锚点块**（`content/change-rail.ts`），
+ *    那一段说的是「这里少了东西」而不是「这一块有东西」。
  * 3. **坐标基序必须与源行属性一致**（0 基、闭区间、文件绝对行）。这条在契约里钉着
  *    （`DocumentChangesSchema` 的注释），这里只做相交判断，不做任何加减补偿 ——
  *    一旦在这里补一基，Host 侧那套行号就同时对不上两处。
@@ -24,7 +26,13 @@ import type { ChangeKind, DocumentChanges } from "@readora/contracts";
 import { SOURCE_RANGE_ATTRIBUTE } from "@readora/markdown-core";
 import { parseRangeKey } from "./edit/source-text";
 
-/** 块级标记属性名：样式与 e2e 共用这一个口径（与 `data-readora-edit` 同族）。 */
+/**
+ * 块级标记属性名：样式与 e2e 共用这一个口径（与 `data-readora-edit` 同族）。
+ *
+ * 它有两个消费者：正文的 CSS（画左沿色条与 `+ / ~`）与 `app/ChangeRail.tsx`（按已打标
+ * 块的实测位置画改动轨）。后者读这个属性而不是重算一遍相交，所以上面那三条边界
+ * 一旦约好，轨就自动跟着一致（ARC-005 §7.5）。
+ */
 export const CHANGE_ATTRIBUTE = "data-readora-change";
 
 /** markdown-it 的围栏规则：开栏行最多三个空格缩进，超出就是普通段落里的字。 */

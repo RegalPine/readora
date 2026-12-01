@@ -958,7 +958,7 @@
   font-size: var(--readora-font-xs);
 }
 
-/* ---------- 修订版改动标记（ARC-002 §12.4 / ARC-004 §9.4，0.14.0） ----------
+/* ---------- 修订版改动标记（ARC-002 §12.4 / ARC-004 §9.5，0.14.0） ----------
  *
  * 本块只吃两个属性口径：`change-marks.ts` 写在顶层块上的 `data-readora-change`，
  * 与 `code-editor-layer.ts` 交给 CodeMirror 行装饰的 `readora-code-line--*`。
@@ -1063,7 +1063,7 @@
   box-shadow: inset 2px 0 0 var(--readora-warning-border);
 }
 
-/* ---------- 改动摘要条（ARC-005 §9） ----------
+/* ---------- 改动摘要条（ARC-005 §7.5） ----------
  *
  * 与 `readora-diagnostic-bar` 同形（同一套折叠交互），但**不复用它的 danger 底**：
  * 诊断条说的是「渲染坏了」，这条说的是「这一版相对基线改了哪些行」，两者同时
@@ -1141,3 +1141,77 @@
 .readora-change-summary[data-readora-change-truncated="true"] {
   border-left-color: var(--readora-warning-border);
 }
+
+/* ---------- 改动轨（PRD-003 §17.4 / ARC-005 §7.5，0.14.0） ----------
+ *
+ * 正文右沿自绘的轨道：原生滚动条归宿主管（唯一滚动容器是 window，见
+ * `app/use-reading-progress` 头注），我们既不能保证它在、也不能给它上色。
+ * 段的位置与高度由 `app/ChangeRail.tsx` 按实测写内联（几何属于运行时，与 lightbox
+ * 的 `transform` 同一先例），本块只负责取色、命中区与层级。
+ *
+ * 容器的 `top` 用 `--readora-navigation-offset` 而不是顶栏高度：它是「正文被定位时
+ * 要让出的带子」的权威值（ARC-007 §5.4），轨道起点与点击落点因此是同一个数；
+ * 专注模式下顶栏不出现，这个值只是偏大一点，不多引一个开关。
+ *
+ * 取色沿用正文标记那三档，不新增 Token：success / warning / danger 对 canvas 的
+ * 对比度已经在 `styles/__tests__/contrast.spec.ts` 的 `NON_TEXT_PAIRS` 里钉住。 */
+.readora-change-rail {
+  position: fixed;
+  /* 低于快速条 28 与顶栏 30：这条轨不许盖住任何一条 chrome（顶栏右端有动作按钮）。 */
+  z-index: 27;
+  top: var(--readora-navigation-offset, 5rem);
+  right: 0;
+  bottom: var(--readora-statusbar-height);
+  /* 12px 是**命中**宽度不是可见宽度：可见条只有 4px，窄触发沿那个教训（顶栏浮层
+   * 留 4px 导致退不出专注模式）在一条竖轨上更容易复发。 */
+  width: 12px;
+  /* 轨道自己不接点击：只有画出来的段能点，否则正文右缘会莫名吞掉一次点击。 */
+  pointer-events: none;
+}
+
+.readora-rail-tick {
+  position: absolute;
+  right: 0;
+  /* `top` / `height` 由 JS 写；宽度取容器全宽，命中区才不小于 12px。 */
+  width: 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+/* 可见的那 4px：颜色就是类别，与正文左沿的色条同色，两处说的是同一件事。 */
+.readora-rail-tick::before {
+  content: "";
+  position: absolute;
+  inset: 0 2px 0 auto;
+  width: 4px;
+  border-radius: 1px;
+  background: var(--readora-color-warning);
+}
+
+/* 命中外扩：一段最矮只给到 3px，向上下各多要 3px 才谈得上点得中；
+ * 伪元素跟着宿主一起吃命中，不需要 JS 再算一层像素。 */
+.readora-rail-tick::after {
+  content: "";
+  position: absolute;
+  inset: -3px -2px -3px -4px;
+}
+
+.readora-rail-tick[data-readora-rail-kind="added"]::before {
+  background: var(--readora-color-success);
+}
+
+.readora-rail-tick[data-readora-rail-kind="removed"]::before {
+  /* 删掉的行在正文里没有落点，轨是它唯一的位置表达，因此给 danger。 */
+  background: var(--readora-danger-color);
+}
+
+/* 悬停把条加宽两像素（向左长）：命中区不变，只是让眼睛确认自己正指着哪一段。 */
+.readora-rail-tick:hover::before {
+  width: 6px;
+}
+
+/* 轨道整体在窄窗口不隐藏：正文列至少有 `--readora-space-6` 的横向 padding，
+ * 4px 的可见条落在 padding 里，碰不到文字；收成两档只会多出一个「时隐时现」的入口。 */

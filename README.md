@@ -3017,6 +3017,147 @@ ARC-008 **1.4.6**（§5.1 注记：`localDocumentUri` 现在多认一条 `git:` 
 照原样在新基准之上再判一次；§20.11 登记「修订版正文的相对引用按当前工作树解析」这条能力偏差）。
 `PRD-001 / PRD-002 / PRD-003 / ARC-002 / ARC-005 / ARC-006 / ARC-007 / ARC-009 / IMP-002 / IMP-003` 本轮未改。
 
+### 发布 · v0.14.0（历史页看得出改了哪几行，右沿那条轨还能点过去）
+
+需求是用户两句原话，中间夹一次形态确认：
+
+> 「没法标记修改记录+-吗」  ·  「在滚动条上标识修订记录」
+
+形态选定：范围取**最小闭环**（Host 读 `ref` 与 `ref^` 两份真字节算行级 diff；正文块级 `+ / ~`、
+代码块行级淡底、被删内容交清单承载），滚动条那一条取**自绘改动轨 + 点击跳转**。两句逐字留在这
+里，因为它们正好界定了这一版的验收面：**看得见**与**够得着**。
+
+这一版不是补 bug。0.13.4 已经把 `git:` 那一版的字节读出来了，页面打得开、正文确实是那一版，
+但它只回答「这一版写了什么」，没回答「这一版相对上一版改了什么」—— 对一个从时间线点开的历史页，
+后者才是用户想知道的那件事。
+
+**Host 侧：对比发生在两版真字节之间，不在渲染管线里**（ARC-004 §9.5）
+
+- `document/revision-diff.ts`（新）：先裁公共前后缀，再对中段跑 LCS；裁完仍大到 DP 表超过
+  `DIFF_MAX_DP_CELLS`（400 万格 ≈ 4 MB）就**整个交回 `null`**，命中块数 / 段数上限则截前段并把
+  `truncated` 置真。两条降级方向不同但守同一条纪律：**宁可不标，不可标错** —— 标错位置比不标更坏，
+  因为它讲的是假事实；而一次打开文档不该换来几十秒卡顿。
+- 行号一律 **0 基、闭区间、文件绝对行**，与 §12.3 的 `data-readora-source-range` 同基序。这条对齐是整个
+  特性成立的前提：View 只做「块区间 ∩ 改动区间」，两边差一基就会把 `+` 挪到隔壁块上。
+- `baseRefOf`：`ref` 非空取 `ref^`，`ref` 是空串（工作树修订）取 `HEAD` —— 0.13.4 那条「空串是合法形态」
+  的口径在这里接着用，没另开一档。
+- `revisionChangesOf` 有**四个出口，全部交回 `undefined`**，于是载荷里整个省略 `changes` 键。最关键的
+  一条判定是「只有真拿到 `ref` 那一版的字节才算」：兜底到工作树那两级**不标** —— 那一页已经是工作区
+  内容，再拿 `ref^` 当基线画出的 `+ / -` 讲的是「工作树 vs 上一版」，与标签页写的 HEAD 是两件事。
+- `contracts`：`DocumentSnapshot.changes` 为可选，五条上限（500 块 / 200 段 / 20 行预览 / 每行 200 字符 /
+  `baseRef` ≤ 256），超界同样是整个省略而不是塞一半。
+
+**View 侧：一份 `changes`，三处表达，同现同灭**（ARC-002 §12.4 / ARC-005 §7.5 / PRD-003 §17）
+
+- `content/change-marks.ts`：把行区间投影成顶层块的 `data-readora-change`，代码块另走行装饰（这是
+  唯一能到行级的地方）。发射点是两条路径：换 `changes` 与正文重渲染，只看前者会漏。
+- `app/ChangeSummary.tsx`：正文之前的摘要条，**被删内容住在这里**而不是大纲侧栏 —— 侧栏那一列的语义
+  是文档结构，再塞改动清单就是两个语义挤一列；且专注模式与窄窗下侧栏会收起，信息跟着没了。
+- `app/ChangeRail.tsx` + `content/change-rail.ts`（本轮新增）：正文右沿那条自绘轨。
+  - 唯一的滚动容器是 window，原生滚动条归宿主窗口画不进去 —— 想「在滚动条上标识」就只能是
+    **贴着滚动条自绘一条**；位置用 `(rect.top + scrollY) / scrollHeight` 换算，与原生 thumb 同一坐标系。
+  - 轨**只读 DOM 上已经写好的属性**，不重算行区间相交；只有 `removed` 因为在新版里没有几何，退到
+    `afterLine` 找锚点块。于是「擦干净」全仓只有一处实现，标记、摘要条、轨三样东西同现同灭。
+  - 相邻块并成一段、同段 kind 取信息量更大的（`removed` > `modified` > `added`）、末段钳制在轨内、
+    单段最小 3px 可见、**不做数量截断**（截断会让读者以为改动就这么多）。
+  - 三条重算路径：`changes` / `version` 变化、`resize`、`ResizeObserver` 观察正文容器与 `body`（懒挂载的
+    图片图表撑高、摘要条展开挪起点，前两条追不上）；rAF 去重 + 段集合相等判定避免渲染风暴；量测整段
+    try/catch，**量不到就不画**。
+  - 点击走正文同一套定位（`scrollIntoView({ block: "start" })`），`prefers-reduced-motion` 下降级为即时，
+    目标节点已被重写掉（`isConnected` 为假）就不跳 —— 陈旧段不能把正文拽到不存在的位置。
+  - 一条不变量贯穿三处：**轨道起点 = 定位预留 = 点击落点**，共用同一个 `--readora-navigation-offset`。
+    为此 ARC-007 §5.4 把那道预留从「只给标题」扩到 `.readora-document > *`：只留标题的话，点一段文档
+    中部的改动会把那块正文正好顶在视口上沿、藏进顶栏底下。
+- 样式层零字面色值、零新增尺寸 Token，唯一新增 `--readora-success-background`（success 掺 12%）；三档
+  状态色这次是**当图形用**，逐项进 WCAG 1.4.11 非文本矩阵（对 canvas 实测亮 6.25 / 5.58 / 6.08，
+  暗 9.61 / 11.06 / 10.88，阈值 3:1）。
+
+已实现的取证（单测 2 056 → **2 170**，e2e 全链 170 → **183**；本节覆盖 0.14.0 的两批工作）：
+
+- `revision-diff.spec.ts` 35 条（前后缀裁剪、预算降级交回 `null`、截断置真、同块冲突取 `modified`、
+  0 基闭区间逐条对字）；`snapshot-document.spec.ts` 补「兜底两级不带 `changes`」方向；
+  contracts **47 → 56** 条钉上限与省略语义。
+- `content/__tests__/change-rail.spec.ts` **22** 条（锚点三情形、投影钳制、优先级合并、相等判定）+
+  `app/__tests__/change-rail.spec.tsx` **11** 条（三条重算路径各自的可达性、并段语义、跳转守卫），
+  webview **1 070 → 1 140** 条（其中改动轨这 33 条属于本轮）。
+- 浏览器取证不可省：`tests/e2e/change-rail.spec.ts` **7** 条 —— 把轨道读数换算回文档坐标逐段对齐实测
+  位置（误差 < 2px）、量命中区在段上下 2px 内仍点得到而 30px 外落到正文、展开摘要条后轨跟着重算仍对得上。
+  jsdom 不做层叠、`scrollHeight` 恒为 0、`position: fixed` 不参与布局，这条轨唯一的存在理由就是「段真的
+  指着那一块」，只有真浏览器能回答。
+
+已知偏差（不得对外宣称修好了）：
+
+- **行级不是字符级**：一行里改一个逗号也算 `modified`，`+ / ~` 说的是「这一行变了」，不是「变了哪几个字」。
+  LCS 也只给增删，识别不出「整块搬走」（移动会被画成一删一增）。
+- **预算降级是静默的**：`changes` 缺席时页面退化成 0.13.4 的样子（只有正文），界面不区分「这一版确实没改」
+  与「太大算不动」。`truncated` 只能说明「标记是真的但不完整」，说明不了缺多少。
+- **`removed` 那段指的是删除发生点**，不是被删内容的位置 —— 被删掉的东西在新版里没有几何，只能锚到
+  `afterLine` 之后那一块上。
+- **量不到布局就不画**：量测整段包在 try/catch 里，轨空着与「没有改动」在界面上同形。宁可空一条轨，
+  不能画一段假位置。
+- **未在本机 Qoder / VS Code 里装包实测**（0.13.4 同一条限制）：e2e 喂的是夹具直接给的合成 `changes` 载荷，
+  不是「真 git 仓库 → 宿主读两版 → Host 算 diff → 页面画轨」那条端到端链路。装包验证请手动 Install from
+  VSIX 选 `apps/extension/readora-0.14.0.vsix`，再从 Git 时间线打开一篇改过多次的 `.md`。
+
+未纳入（不得对外宣称）：
+
+- **未做词级 / 字符级高亮**，也未做移动块识别；`removed` 的正文不进渲染管线（契约取值域只有
+  `added` / `modified`）。
+- **未把改动信息接进大纲 / 侧栏**，也未改 `contributes.customEditors.selector`：时间线里的差异视图仍是
+  宿主自己的 `DefaultDiffEditor`，Readora 不参与。
+- **`scripts/verify-vsix.mjs` 的 marker 清单本轮仍一字未加**（沿用既有口径：函数名与模块级 const 会被
+  mangle，产物层门禁不该依赖 `minify: false`），改用两枚 vsix 的一次性解包对拍做实证，见下条。
+- `apps/extension/README.md`（市场侧 Details 页）未改 —— 修订版差异的可读性不是对外能力面。
+
+门禁（本机当次实跑，2026-12-01）：
+
+- eslint 零输出 **EXIT=0**；typecheck **7 包 Done**；`pnpm test` **2 170 条 / 104 文件**全绿
+  （contracts 56 / design-tokens 63 / diagram-core 119 / markdown-core 342 / extension 450 / webview 1 140）
+- 全链 Playwright **183 条**（e2e 137 / security 31 / integration 14）：**首跑 182 passed / 1 failed**，红的是
+  `tests/e2e/media.spec.ts:417`（窄图缩放），`--last-failed --workers=1` 单跑 876 ms 即绿。判为**并发读数
+  污染而非回归**：当时取证脚本与 e2e 并行，且该用例是同类问题的又一次复现（基准取在未落定的帧上，
+  0.9.0 与 0.13.4 两节各记过一次）。这条判断只在复跑全绿时才成立，单次红不许这样归因
+- `pnpm visual:check` 首跑 **EXIT=1 / 82 处差异** → `visual:update` 重采 → 复跑 **EXIT=0，10 档全等**。
+  82 处逐条归因：**62 处只是换行符归一**（旧基线把 font token 里的 `\r\n` 存了下来，去掉后逐字符相等，
+  即 0.13.4 挂账那一批，本轮结清）、**10 处是新增的 `--readora-success-background`**（每档 211 → 212 个
+  token）、**10 档截图 sha**。除这三桶外 `SELECTORS × STYLE_PROPS` 的采样取值 **0 处变化** —— 本轮 CSS
+  新增的选择器只有 `.readora-change-rail` / `.readora-rail-tick*` 两族与 `.readora-document > *` 这一条，而
+  `dev/visual.tsx` 不喂 `changes`。**这一桶同时推翻了我在 PRD-003 §17.5 初稿里写的「10 档基线取值预期
+  不变」**：新增颜色 Token 的轮次没有「基线不变」这回事（脚本按 `:root` 全量采 token），文档已按实测改口
+- `pnpm perf` **EXIT=0**：small 4 482 B P50 36 / P95 **57 ms**（阈值 300）、medium 123 338 B P50 487 /
+  P95 **505 ms**（阈值 800）、large 410 304 B P50 1 443 / P95 1 561 ms；主题切换 P95 **119.4 ms**（≤150）、
+  目录定位 54.3 ms（≤100）、普通文档刷新 14 ms（≤300）；资源泄漏探针 DOM 节点 **27 962 = 基线**、
+  堆 195.5 → 195.5 MB。`reports/performance-report.md` 被脚本重写为本机读数
+- `pnpm package` **EXIT=0** → `readora-0.14.0.vsix` **39 files / 1 552 684 B（1.48 MB）**；`pnpm verify`
+  **EXIT=0，33 条 `OK` / 0 `MISS`**（smoke 注册 9/9 命令、27 woff2、`url()` 全部包内解析）、
+  `SIZE vsix 1516.3 kB`、`main.js 2337.5 kB`（预算 2 458 kB）、`main.css 91.4 kB`（预算 160 kB）
+- **产物内容实证**（`.tmp-evidence/020-evidence.mjs`，两枚 vsix 解包、字面 `indexOf` 计数）：
+  `dist/extension.js` 里 `beforeLine` **x9 / x0**、`afterLine` **x10 / x0**、`changes:` **x1 / x0**、
+  `DIFF_MAX_DP_CELLS` **x2 / x0**、`revision-diff` **x1 / x0**（这处是 esbuild 保留的模块路径注释，
+  不是符号名，别按函数名去搜）；`main.js` 里 `data-readora-change` **x3 / x0**、`readora-change-rail`
+  **x1 / x0**、`Change positions in this revision` **x1 / x0**；`main.css` 里 `--readora-success-background`
+  **x2 / x0**、`readora-rail-tick` **x6 / x0**、`[data-readora-change=added]` **x7 / x0**（属性选择器在产物里
+  被去引号）。**两个反向陷阱本轮都撞上了**：`"changes"` 这种带引号形态 **x0 / x0**（0 命中不代表没进包），
+  而 `scroll-margin-top` **x4 / x4** —— 新写的那条与 `.readora-heading` 声明体相同，被 CSS 压缩器并成一条
+  选择器组，鉴别力只在 `.readora-document>*` **x1 / x0** 上。反向对照证明判据有鉴别力：
+  `snapshotSourceUri` **x3 / x3**、`localDocumentUri` **x4 / x4**、`gitRevisionSource` **x3 / x3** 一字未变
+- 三件产物 sha256 前缀：`extension.js` `35730353…` → `0fc5ea10…`（1 742 608 → 1 750 381 B，+7 773）、
+  `main.js` `4b868cf9…` → `93667005…`（+7 741）、`main.css` `1c5fc46b…` → `8715a4f0…`（89 169 → 93 612 B，
+  +4 443）。两枚 vsix sha256 分别 `732c10fd…46eab95`（0.13.4）/ `667b02a9…81d39a2`（0.14.0）
+- 盘上 vsix 现状：0.11.0 / 0.12.0 / 0.12.1 / 0.13.1 / 0.13.2 / 0.13.3 / 0.13.4 / 0.14.0 八枚（`*.vsix`
+  不入库，缺哪枚只能回源码重打复现）
+
+口径登记：ARC-002 **1.5.0**（新增 §12.4 改动标记投影层，含「同一块只一个 kind」「不带 `changes` 必须
+擦干净」两条与「本节属性有两个消费者」段；§17.6 记发射点、`modified` 优先的依据、代码块靠行装饰、
+`removed` 不进取值域、消费方从 1 变 2）、ARC-004 **1.7.0**（§9.5 修订版差异载荷）、ARC-005 **1.3.0**
+（新增 §7.5 修订改动视图：两组件职责表、为什么轨不重算行区间、为什么是两个组件而不是一个 hook、
+三条重算路径与降级、挂载顺序硬约束；§7.2 组件表登记 `ChangeSummary` / `ChangeRail`）、ARC-007 **1.2.0**
+（§5.4 顶部预留从「只给标题」扩到正文顶层块，并记产物里同值规则被压缩器合并这件事）、ARC-008 **1.4.7**
+（§14.6 两版字节读取的威胁面：不新增 scheme / 根目录类型 / 威胁清单项）、PRD-003 **1.9.0**（新增 §17
+修订改动可视化：取色与 Token、块级与行级标记、摘要条、改动轨十三行取值、验收与基线；原 §17 文档
+结论顺移 §18；§13.1 补状态色淡底族、§14.1 补「状态色当图形用」）。
+`PRD-001 / PRD-002 / ARC-003 / ARC-006 / ARC-009 / IMP-001～003` 本轮未改。
+
 ## 环境偏差登记（IMP-001 §3.3）
 
 规范参考版本为 Node 26.x / pnpm 12.x；本仓库当前按实际开发环境推进：

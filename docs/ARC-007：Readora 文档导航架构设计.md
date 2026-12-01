@@ -4,7 +4,7 @@
 |---|---|
 | 文档编号 | ARC-007 |
 | 文档名称 | Readora 文档导航架构设计 |
-| 文档版本 | 1.1.0 |
+| 文档版本 | 1.2.0 |
 | 文档状态 | Final |
 | 产品名称 | Readora |
 | 适用范围 | Document Navigation |
@@ -232,7 +232,27 @@ interface HeadingLocator {
 .readora-heading {
   scroll-margin-top: var(--readora-navigation-offset, 5rem);
 }
+
+/* 1.2.0 补：同一道预留要覆盖到正文顶层块（随 0.14.0 改动轨） */
+.readora-document > * {
+  scroll-margin-top: var(--readora-navigation-offset, 5rem);
+}
 ```
+
+**为什么从「只给标题」扩到「顶层块」（1.2.0）**：`--readora-navigation-offset` 是「正文被定位时
+要让出的顶部带子」的唯一权威值，而它现在有两个消费者：目录点击（落点是标题）与修订页右沿那条
+**改动轨**（落点是任意顶层块，ARC-005 §7.5 / PRD-003 §17.4）。只给标题留空间，点一段改在文档中部
+的改动就会把那块正文正好顶在视口上沿、藏进顶栏与快速条底下。两个消费者共用同一个数而不是各自
+引一个开关，是为了守住一条不变量：**轨道起点 = 定位预留 = 点击落点**（轨的 `top` 用的就是它）。
+
+机制仍然完全交给 CSS：定位逻辑侧不算像素（`scrollIntoView({ block: "start" })` 自己读
+`scroll-margin-top`），与 §5.3 的 `HeadingLocator.navigateTo` 同一口径；专注模式下顶栏不出现，这个
+值只是偏大一点，不因此多开一档。
+
+**产物形态注记（0.14.0 vsix 对拍实测）**：上面两条规则的声明体完全相同，CSS 压缩器把它们并成
+一条选择器组 `.readora-heading,.readora-document>*{scroll-margin-top:var(--readora-navigation-offset,5rem)}`。
+于是包内 `scroll-margin-top` 的出现次数**不随本轮增加（x4 / x4）**，鉴别力全在 `.readora-document>*`
+（x1 / x0）上 —— 拿「某属性出现了几次」当产物级判据，本轮会得出「这条规则没进包」的错误结论。
 
 ## 6. Outline Tree 交互
 
@@ -607,6 +627,7 @@ ARC-007 完成验收需要满足：
 |---|---|---|
 | 1.0.0 | 基线 | 初版，Draft |
 | 1.1.0 | 本次修订 | 依据 AUD-001 审计结论与 PRD-001/PRD-003 规范对齐，状态转 Final |
+| 1.2.0 | 随 0.14.0 | §5.4 定位预留从「只给标题」扩到「正文顶层块」（新增 `.readora-document > *` 一条），并记明 `--readora-navigation-offset` 现在有两个消费者（目录点击与改动轨）与「轨起点 = 定位预留 = 点击落点」那条不变量。**不改定位算法、不改锚点生成、不改消息与接口**；零新增 Token |
 
 ### 18.2 1.1.0 修订内容
 
@@ -618,10 +639,18 @@ ARC-007 完成验收需要满足：
 6. §17：文档级验收 9 项回填。
 7. 元数据与文末状态同步为 1.1.0 / Final。
 
+### 18.3 1.2.0 修订内容
+
+1. §5.4 补一条选择器与一段口径：改动轨（PRD-003 §17.4）把定位消费者从「目录点击」多了一个「块级
+   跳转」，而两者必须共用同一个预留值；否则轨上的起点与点击后的落点会各说各话。
+2. 实现侧同步：`apps/webview/src/styles/shell.css`（新增那条规则）；取值不变（仍是 5rem，定义在
+   `styles/tokens.css`）。取证在 `tests/e2e/change-rail.spec.ts`：点击后目标块的 `rect.top` 必须落在
+   预留线附近（实测 40～120px）而不是视口上沿。
+
 ---
 
 **文档结束**
 
-版本：1.1.0
+版本：1.2.0
 状态：Final
 下一篇：ARC-008《Readora 资源与安全架构设计》

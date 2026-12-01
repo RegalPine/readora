@@ -4,7 +4,7 @@
 |---|---|
 | 文档编号 | PRD-003 |
 | 文档名称 | 视觉设计规范 |
-| 文档版本 | 1.8.4 |
+| 文档版本 | 1.9.0 |
 | 文档状态 | Draft |
 | 所属产品 | Readora |
 | 关联文档 | PRD-001、PRD-002 |
@@ -851,6 +851,8 @@ Outline 图形在 1.7.2 由「三个项目点 + 三条右对齐横线」（与�
 
 语义层的颜色**必须引用 Primitive 层的 `--readora-palette-` 前缀变量**，不得直接写十六进制：`design-tokens.spec.ts` 断言 `--readora-color-canvas` 的值包含 `--readora-palette-`。亮暗两套分别落在 `--readora-palette-light-*` 与 `--readora-palette-dark-*` 两组。
 
+**状态色淡底族**（组件层，一律 `color-mix(… , transparent)` 因此两套主题各自跟随）：`--readora-note-background`（info 14%）、`--readora-warning-background`（warning 16%）、`--readora-danger-background`（danger 12%）、`--readora-hit-background`（warning 45%）与 1.9.0 补的 `--readora-success-background`（success 12%）。补最后一档的理由是工艺而不是审美：修订页的「新增行」需要一个与其余三档同工艺的淡底，否则只能在 `markdown.css` 里现写 `color-mix`——那等于开出第二条上色路径，`no-hardcoded-color` 与 ARC-006 §4 的三层结构就同时失效（取值与用途见 §17.1）。
+
 组件层（`--readora-panel-background`、`--readora-code-background` 等）只能引用语义层，即值里必须出现 `var(--readora-color-`；这条同样被测试断言。新增外壳尺寸类组件 token：`--readora-topbar-height`、`--readora-statusbar-height`、`--readora-outline-width`、`--readora-shadow-pill`、`--readora-hairline`。（原列于此的 `--readora-progress-fill-start/end` 随大纲进度块下线一并移除，见 §10.7 与附录 B。）
 
 ### 13.2 Dark Theme
@@ -927,6 +929,7 @@ KaTeX 样式必须在最前、阅读器覆盖在后，这是既有不变量（IM
 - 大字号文字对比度至少 3:1。
 - 重要 UI 边界和控件状态应满足相应非文本对比度要求。
 - 色块类元素（行内代码）除了自身文字过 AA，还要与它实际落进的容器拉开可辨识的区分度，否则「一块与背景同色的补丁」不会被读成代码（口径见 §8.6.1）。
+- **状态色当图形用**（1.9.0）：修订页的改动标记与改动轨拿 `success` / `warning` / `danger` 画的是 3px 色条、4px 竖段这类**无文字的图形**，它们承担的是 WCAG 1.4.11 非文本义务（≥ 3:1），三档对 canvas 在两套色板下逐项进矩阵（§17.1 / §17.5）。
 
 ---
 
@@ -1019,7 +1022,97 @@ KaTeX 样式必须在最前、阅读器覆盖在后，这是既有不变量（IM
 
 ---
 
-## 17. 文档结论
+## 17. 修订改动可视化（随 0.14.0）
+
+宿主 `git:` 修订版页相对基线改了什么，在屏幕上有**三处表达**。三者同源于一份 `changes`（ARC-004 §9.5）、
+同一套状态色，并且**同现同灭**（载荷不带 `changes` 时三处都不存在）：
+
+| 层 | 回答的问题 | 落点 | 实现 |
+|---|---|---|---|
+| 块级 + 行级标记 | 这一版**哪里**改了 | 正文顶层块左沿 + gutter 符号；代码块内的行淡底 | `content/change-marks.ts` + `markdown.css`（§17.2） |
+| 改动摘要条 | 改了**多少**、删掉了**什么** | 正文之前一条横幅 | `app/ChangeSummary.tsx`（§17.3） |
+| 改动轨 | 改动在**整篇的哪个位置** | 正文右沿一条 fixed 竖轨 | `app/ChangeRail.tsx` + `content/change-rail.ts`（§17.4） |
+
+三层的职责切分（谁是事实源、为什么不重算）归 ARC-005 §7.5 与 ARC-002 §12.4，本节只管**画成什么样**。
+
+### 17.1 取色：三档状态色，本轮只新增一个 Token
+
+类别与颜色的对应是全篇唯一的一处：**added → success、modified → warning、removed → danger**。三档都取
+既有的语义色与它的淡底（§13.1 状态色淡底族），本轮只补了 `--readora-success-background`：
+
+| Token | 取值 | 用在哪 |
+|---|---|---|
+| `--readora-success-background` | `color-mix(in srgb, success 12%, transparent)` | 代码块新增行的行淡底（**本轮新增**） |
+| `--readora-warning-background` | 同法，warning 16% | 代码块改动行的行淡底 |
+| `--readora-danger-background` | 同法，danger 12% | 摘要条里删除预览的底 |
+| `--readora-warning-border` / `--readora-danger-color` | 直接别名到状态色 | 让样式层说得出「这是边 / 这是前景」而不再重抄一次 `var(--readora-color-*)` |
+
+warning 那一档本来就比另两档深（16% vs 12%）：亮色下它是 `#8a5a00`，再淡就读不出「这一行不一样」。
+三档实色对 canvas 的非文本对比度实测：亮 6.25 / 5.58 / 6.08，暗 9.61 / 11.06 / 10.88——全部远过 1.4.11
+的 3:1（矩阵在 `styles/__tests__/contrast.spec.ts` 的 `NON_TEXT_PAIRS`）。
+
+**样式层零字面色值、零 `color-mix`**：`markdown.css` 里这三段只写 `var(--readora-*)`，要改掺入比例只能改
+`tokens.css`（`no-hardcoded-color` 门禁 + ARC-006 §4 三层结构）。
+
+### 17.2 块级标记与代码行级标记
+
+形态是两条物理约束的结果而不是风格（判定口径在 ARC-002 §12.4）：
+
+- **正文块只能到块粒度**：`border-left: 3px solid`（added 取 success，modified 取 warning-border）+ `padding-left: var(--readora-space-5)`，gutter 里一枚 `+` / `~`（`::before`，`font-family-mono` + `font-sm`，`left: var(--readora-space-1)` / `top: 0.1em`）。**不给整块上背景**——那会把行内代码、链接、引用底压脏。
+- **符号只给文字流块**：两条 `::before` 规则必须带**同一个** `:is(h1,…,h6,p,blockquote,ul,ol,dl)` 限定。包裹型块（代码块 / 图表 / 表格滚动层）拿到伪元素就会多出一个未定位的 inline 盒子把内容推歪（首轮实现就在这上面 jsdom 全绿而浏览器可见，§17.5）。
+- **引用与列表不加第二层 gutter**：它们本来就有左边界与缩进，只换颜色（padding 维持 `1em` / `1.6em`）。
+- **分隔线特殊**：没有内容面，标记画在它自己那条线上（`border-top: 2px`，added 换 success），比旁边多一根竖条更像「这一行是新的」。
+- **包裹型块与代码行只能动不影响盒模型的属性**：块级用 `box-shadow: inset 3px 0 0`（`padding-left` 归零、原有 `hairline` 边框保留），行级用 `background` 淡底 + `box-shadow: inset 2px 0 0`。静态 `pre` 与编辑器接管层靠同一套度量对齐，加 padding / border 会让两个视图错位。
+- **伪元素不进 `textContent`**：文档内搜索与导出取帧都看不到 `+ / ~`，它只是给眼睛的提示，可访问的事实由摘要条与属性承载（ARC-002 §12.4）。
+
+### 17.3 改动摘要条
+
+与 `readora-diagnostic-bar` 同形（同一套 `aria-expanded` 折叠交互），但**不复用它的 danger 底**：诊断条说的是
+「渲染坏了」，这条说的是「这一版相对基线改了哪些行」，两者同时在场时必须一眼分开。
+
+| 项 | 取值 |
+|---|---|
+| 位置 | `DocumentHeader` 之后、正文之前；`margin-bottom: var(--readora-space-6)` |
+| 容器 | `surface-subtle` 底 + `hairline` / `border` 描边 + **左沿 3px accent** + `radius-lg`；文字 `text-secondary` / `font-md` |
+| 计数行 | `text-primary` + `font-weight: 600`，只念非零项：`3 added · 1 modified · 2 removed vs HEAD~1`；零改动写 `No line changes vs …`（比过而没改是事实，不是空页） |
+| 展开开关 | `font-sm` + `text-secondary`，hover 升到 `text-primary`；文案是删除块数（`N removed blocks`） |
+| 删除预览 | `font-family-mono` + `font-xs`、`danger-background` 底 + `border-left: 2px danger-color` + `radius-sm`，`white-space: pre-wrap` / `overflow-wrap: anywhere`；它是**旧版裸文本**，不进渲染器也不高亮（ARC-008 §14.6） |
+| 行位置小标 | `font-xs` + `text-muted` + `tracking-label`，文案 `after line N`（给人读所以 1 基，契约里是 0 基） |
+| 不完整 | `data-readora-change-truncated="true"` 时左沿换成 warning——「真但不全」与「比过了」得分得开 |
+
+### 17.4 改动轨
+
+**为什么自绘**：阅读视图只有一个滚动容器——`window`（ARC-005 / `app/use-reading-progress`），原生滚动
+条归宿主管渲染，我们既不能保证它在、也不能给它上色。所以「在滚动条上标修订记录」这个需求只能落在一条
+自绘的旁轨上，它**不接管滚动**，只多给一份位置感。
+
+| 项 | 取值 |
+|---|---|
+| 容器 | `position: fixed`、`z-index: 27`（低于快速条 28 与顶栏 30，这条轨不许盖住任何 chrome）、`top: var(--readora-navigation-offset, 5rem)`、`bottom: var(--readora-statusbar-height)`、`right: 0`、`width: 12px`、`pointer-events: none` |
+| 一段 | `position: absolute`、`right: 0`、`width: 12px`；`top` / `height` 由 JS 按实测写内联（几何属于运行时，与 lightbox 的 `transform` 同一先例） |
+| 可见条 | `::before`，`inset: 0 2px 0 auto` + `width: 4px` + `border-radius: 1px`，颜色就是类别；hover 长到 6px（向左长，命中区不变） |
+| 命中区 | `::after` `inset: -3px -2px -3px -4px` 吃上下各 3px 外扩——一段最矮只给到 3px，不外扩就谈不上点得中；这层像素由伪元素承担，JS 不再算一遍（窄触发沿那个教训在竖轨上更容易复发） |
+| 位置换算 | `(rect.top + win.scrollY) / scrollHeight`——与原生 thumb 同一坐标系；末段钳在轨道内（`top = min(top, trackHeight − height)`），免得被挤出可见区 |
+| 并段 | 相邻块在轨上必然并成一段（文档里它们本来就没有间隙）：最小段高 **3px**、并段间隙 **2px**；取代表 kind 按 `removed > modified > added`（位置信息最难得到的那个），行号与跳转目标保留靠前那段 |
+| 不截断 | 段数由轨道像素高度自然封顶（3 + 2 = 5px 一段），不再造一个上限——轨上「少画几段」就是对读者说谎 |
+| 定位预留 | 新增 `.readora-document > * { scroll-margin-top: var(--readora-navigation-offset, 5rem) }`：轨起点、定位预留、点击落点是**同一个数**（ARC-007 §5.4），逻辑侧不算像素 |
+| 跳转 | `scrollIntoView({ block: "start", behavior: prefers-reduced-motion ? "auto" : "smooth" })`，不引入第二套滚动模型；段指向的块可能已被重渲染换掉，所以先查 `isConnected` |
+| 无障碍 | 容器 `role="group"` + `aria-label="Change positions in this revision"`，段数写 `data-readora-rail-count`；段是 `tabIndex={-1}` 的 `button`，`title` 与 `aria-label` 同源——一条长文不该凭装饰性旁注插几百个 tab 停靠点，真要键盘跳转有目录与摘要条 |
+| 降级 | **量不到就不画**：`scrollHeight` 为 0、拿不到正文容器、无标记块——宁可不标不可标错（ARC-002 §12.3 同一口径） |
+| 窄窗口 | **不隐藏**：可见条落在 `.readora-canvas` 的 `--readora-space-6` 横向 padding 里，碰不到文字；收成两档只会多出一个「时隐时现」的入口 |
+| 重算 | 三条路径：`changes` / `version` 变化、`resize`、`ResizeObserver` 观察正文容器与 `body`（图片图表懒挂载撑高、摘要条展开挪起点，前两种靠版本号追不上） |
+
+### 17.5 验收与基线
+
+- **对比度**：`styles/__tests__/contrast.spec.ts` 的 `NON_TEXT_PAIRS` 含 success / warning / danger 对 canvas（两套色板 × 三档，≥ 3:1）。
+- **单测**：`content/__tests__/change-rail.spec.ts` 22 条（锚点三情形、投影钳制、优先级合并、相等判定）+ `app/__tests__/change-rail.spec.tsx` 11 条（三条重算路径各自的可达性、并段语义、跳转守卫）+ `app/__tests__/change-summary.spec.tsx` 8 条。
+- **浏览器取证（不可省）**：`tests/e2e/change-marks.spec.ts` 6 条 + `tests/e2e/change-rail.spec.ts` 7 条。jsdom 不做层叠也不解析 `:is()`、`scrollHeight` 恒为 0、`position: fixed` 不参与布局，而这条轨唯一的存在理由就是「段真的指着那一块」——只有真浏览器能回答（把轨道读数换算回文档坐标，逐段对齐实测位置，误差 < 2px）。
+- **视觉基线**：改动轨与摘要条都只在 `changes` 在场时存在，而 `dev/visual.tsx` 不喂 `changes`。本轮 CSS 新增的选择器只有 `.readora-change-rail` / `.readora-rail-tick*` / `.readora-document > *` 三族：前两族在该页无一元素命中，后一条只写 `scroll-margin-top`，它不参与布局、也不在 `STYLE_PROPS` 的采样属性清单里。于是**`SELECTORS × STYLE_PROPS` 的采样取值 0 处变化**。
+- **但「基线取值不变」这句在本轮不成立**：`--readora-success-background` 是一枚新 Token，而脚本按 `:root` 全量采 token（每档 211 → 212），10 档各出一条 `undefined → color-mix(...)` 的**预期**差异 —— 凡是新增 Token 的轮次都必须重采基线，没有例外。一轮 `visual:update` + `visual:check` 的实跑结论：重采后 `check` **10 档全等**，`baseline.json` 的 82 处差异全部可归因，**62 处只是换行符归一**（旧基线把 font token 里的 `\r\n` 存了下来，去掉换行符后逐字符相等，属 0.13.4 挂账那一批）、**10 处是上述新 Token**（亮 `#0f6a43` 12% / 暗 `#34d399` 12%）、**10 处是截图 sha**（与 0.13.4 同源挂账，本轮 CSS 无一规则命中该页，见上条）。除这三桶外零取值变化。
+
+---
+
+## 18. 文档结论
 
 Readora 采用 Minimal Editorial + Technical Elegance 作为视觉设计方向。
 
@@ -1094,3 +1187,4 @@ Markdown、代码块、Mermaid 图表和辅助面板必须使用统一的设计�
 | 1.8.2 | 新增 §16.7 **编辑手册弹层**（随 ARC-009 1.7.0 / E9）：顶栏一枚纯图标 `?`（复用 `.readora-toolbar-button` + `--icon`，不改 44px 顶栏高度）+ 一块复用 Settings 弹层五个类的 `min(560px, 100%)` 面板，本层只补两列行、`<kbd>` 键帽与字面标记三样。零新增颜色 Token 与尺寸变量。同时明记两条口径：① 手册入口**不进 §10.5 常驻控件清单**（只读态 DOM 里没有这一枚，写进去就是一句不成立的事实）；② `edit-help.css` 不进 `dev/visual.tsx`，10 档基线不需重采 |
 | 1.8.3 | §10.7 行内标签**全部下线**（产品反馈「这个 93w 是什么，去掉」）：H1 的分节字数不再上 UI，`content/section-metrics.ts`、`formatSectionUnits` 与 `.readora-outline-meta` 样式一并删除（`position.startLine` 仍供 E7 章节结构菜单切区间，口径搬进 `outline-section-ops.ts` 注释）。§10.5 大纲头部**展开/折叠拆成两枚常驻图标**（原一枚双向箭头靠状态换标签，用户实测「点了样式没变化」），新增 `CollapseIcon`（朝中间收拢）与 `ExpandIcon`（朝外张开）成对，当前态由 `aria-pressed` 的淡底表达；三枚图标 12px→**16px**，内边距 `2px`→`4px`，点击区实测 22×18→**26×26**。零新增颜色 Token；头部按钮不在视觉基线的 `SELECTORS × STYLE_PROPS` 覆盖面内，10 档取值未变（已跑 `visual:update` + `visual:check` 证实全等） |
 | 1.8.4 | §10.7 大纲**活动条目文字去 accent 取中性**（用户反馈「激活状态字体白里透紫、不够清爽」）：`.readora-outline-link[aria-current="location"]` 的 `color` 由 `--readora-outline-active-color`（= `accent-text`）改为 `--readora-color-text-primary`，加粗与淡底不变；`--readora-outline-active-color` 保留给快速条 / 设置选项 / 搜索工具三枚按下态。零 Token 取值变化：10 档基线只改该选择器的 computed `color` / `borderTopColor` / `borderLeftColor`（后两条默认取 `currentColor` 因此跟着变）与像素，暗色 `rgb(210,204,240)→rgb(223,226,235)`、亮色 `rgb(89,45,172)→rgb(11,28,48)`，需 `visual:update` 重采。`contrast.spec.ts` 那条「活动条目文字」断言同时修正：旧写法拿 `accent-soft` 当底色，而暗色那档在 1.6.0 已解耦成 `text-primary` 掺 12%，量的并不是用户看到的落点；现按 `--readora-outline-active-bg` 真值合成，并拆成大纲（`text-primary`）与按下态（`accent-text`）两档。**副作用登记**：`high-contrast` 预设不覆写 `text-primary`，该档下活动条目与常规行同文字色，区分只剩 600 加粗 + 淡底（符合 1.4.1，`outline.spec.ts` 有用例钉住这一形态） |
+| 1.9.0 | 新增 §17 **修订改动可视化**（随 0.14.0，需求来自用户两句：「没法标记修改记录 +/- 吗」与「在滚动条上标识修订记录」）：三处表达同源于 `changes` 且同现同灭——块级 `+ / ~` 与代码行淡底（§17.2）、正文之前的摘要条（§17.3）、正文右沿**自绘改动轨**（§17.4：12px 命中 / 4px 可见条 / 上下各 3px 外扩，轨起点 = `--readora-navigation-offset` = 点击落点，不接管滚动）。配套：§13.1 补**状态色淡底族**一句并新增 `--readora-success-background`（success 12%）；§14.1 补「状态色当图形用」一条（success / warning / danger 对 canvas 进 1.4.11 非文本矩阵）；`shell.css` 给 `.readora-document > *` 补 `scroll-margin-top`。原 §17 文档结论顺移为 §18。零字面色值、零新增尺寸 Token；三层都只在 `changes` 在场时存在而 `dev/visual.tsx` 不喂 `changes`，`SELECTORS × STYLE_PROPS` 采样取值 0 处变化。**但基线仍需重采**：`--readora-success-background` 是新 Token，脚本按 `:root` 全量采 token，每档 211→212。已跑 `visual:update` + `visual:check`（重采后 10 档全等），`baseline.json` 82 处差异全部归因为 62 处换行符归一 + 10 处新 Token + 10 档截图 sha，见 §17.5 |

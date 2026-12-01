@@ -4,7 +4,7 @@
 |---|---|
 | 文档编号 | ARC-005 |
 | 文档名称 | Readora 前端应用架构设计 |
-| 文档版本 | 1.2.0 |
+| 文档版本 | 1.3.0 |
 | 文档状态 | Final |
 | 产品名称 | Readora |
 | 适用范围 | React Webview Application |
@@ -347,6 +347,8 @@ flowchart TB
 | TableView | 表格展示 |
 | BlockquoteView | 引用块展示 |
 | ReadingOverlay | 阅读辅助浮层 |
+| ChangeSummary | 修订改动摘要条（§7.5，只在 `changes` 在场时存在） |
+| ChangeRail | 右沿改动轨（§7.5，按 DOM 实测定位、点击跳转） |
 
 ### 7.3 渲染数据接口
 
@@ -396,6 +398,53 @@ Markdown 渲染结果中的 HTML 不得绕过安全处理。
 - 不允许通过内容注入访问 Webview 私有能力。
 - SVG 和图表内容遵循 ARC-003 的安全约束。
 - Webview CSP 作为纵深防御措施。
+
+### 7.5 修订改动视图（1.3.0 新增，随 0.14.0）
+
+修订版页（宿主 `git:` 历史页）在快照里多带一个可选的 `changes`（ARC-004 §9.5）。把它变成屏幕上
+的东西是**两个组件**，它们吃同一份数据、走两条完全不同的取数路径：
+
+| 组件 | 位置 | 取数 | 自己测几何吗 |
+|---|---|---|---|
+| `app/ChangeSummary.tsx` | 正文**之前**（`ReadingCanvas` 内，`MarkdownContent` 之上） | 只读 `changes` 全量：`baseRef` + 三个计数 + 折叠的删除行清单 | 否，纯文本与列表 |
+| `app/ChangeRail.tsx` | 正文**之后**同层挂载，视觉上是右沿 fixed 竖轨 | **读 DOM 上已打好的 `data-readora-change`**（ARC-002 §12.4 的产物）实测矩形；只有 `removed` 需要读 `afterLine` 找锚点块 | 是，`getBoundingClientRect` + `scrollHeight` |
+
+**为什么轨不重算行区间**：`changes.blocks` 与源行属性的相交判定已经由 `content/change-marks.ts` 做过
+一遍。轨要是再独立算一遍，就等于给同一个事实建两套判定 —— 两套判定迟早漂移，而漂移的表现是「轨上的
+段指着没有标记的那一块」，比不画轨更坏。所以轨是**标记的第二个消费者**（第一个是读者的眼睛），它跟随
+标记的有无与颜色，不自行判断。这也让「擦干净」只有一处：载荷不带 `changes` 时标记层清属性、轨拿不到
+任何带属性的块，两者同现同灭。
+
+**为什么是两个组件而不是一个 hook**：两者都要自己拥有渲染输出（一块摘要 DOM / 一组刻度按钮），且
+`ChangeRail` 还要持有测量结果这个派生状态。这与 `app/use-active-heading.ts`（只订阅外部滚动、不产出
+DOM）不同类，硬套 hook 会把测量与渲染拆到两个文件里去。
+
+**`ChangeRail` 的三条重算路径与降级**（形态细节归 PRD-003 §17.4，本节只定架构约束）：
+
+1. `changes` 或 `version` 变化（切基线、切文档）；
+2. `window` 的 `resize`；
+3. `ResizeObserver` 观察正文容器与 `body` —— 图片与图表异步撑高、摘要条展开把正文整体下移，这两类
+   都不改 `changes` 字面，只靠前两条路径轨就会停在旧位置上。
+
+观察器由 `content/viewport.ts` 的 `createLazySizeObserver` 给出（jsdom 无 `ResizeObserver` 时返回
+`null`，组件因此走降级而不是炸），重算经 `requestAnimationFrame` 去重，测量与投影整段包 `try/catch`
+—— **量不到就不画**（`scrollHeight` 为 0、拿不到正文容器、rect 全零），宁可少一条辅助轨。
+
+**跳转不引入第二套滚动模型**：点击刻度走 `element.scrollIntoView({ block: "start" })`，顶部让出的带子
+由 CSS（`.readora-heading` 与新增的 `.readora-document > *` 的 `scroll-margin-top`）承担，逻辑侧不算
+像素。这与 ARC-007 §5.4 目录焦点跟随是同一条口径（`prefers-reduced-motion` 时把 `behavior` 降为
+`auto`，复用 `content/heading-locator.ts` 导出的 `prefersReducedMotion`）。刻度指向的块可能在两次测量
+之间被重渲染换掉，因此跳转前查 `element.isConnected`。
+
+**挂载顺序是硬约束**：`ChangeRail` 必须排在 `MarkdownContent` **之后**。React 的 effect 顺序是子先于
+父、兄弟按声明序，排在前面就会量到上一版的 DOM —— 一个「轨慢一拍」的缺陷，在单测里看不出来（假 DOM
+的 rect 由夹具给定），只在浏览器里出现。
+
+**门禁**：`app/__tests__/change-summary.spec.tsx`（8 条）+ `app/__tests__/change-rail.spec.tsx`（11 条，
+含并段语义与三条重算路径各自的可达性）+ `content/__tests__/change-rail.spec.ts`（22 条白盒：锚点三情形、
+投影钳制、优先级合并、相等判定）+ 浏览器级 `tests/e2e/change-rail.spec.ts`（7 条）。后者是必须的：
+jsdom 里 `scrollHeight` 恒为 0、`position: fixed` 不参与层叠，轨的唯一存在理由（段真的指着那一块）
+在单测里无法证明。
 
 ## 8. Host Bridge 前端通信层
 
@@ -945,6 +994,7 @@ ARC-005 完成验收需要满足：
 | 1.0.0 | 初始前端应用架构基线 |
 | 1.1.0 | 文档治理修订：依据 AUD-001 登记 D-4 降级标注、修正优先级与 Token 命名、修复悬空小节引用、回填验收清单，状态转为 Final（IMP-003 §10.5） |
 | 1.2.0 | 选型变更：引入构建期 Tailwind utility 层（IMP-001 §21），新增 §11.3 与 ADR-005-09；Design Tokens 契约不变 |
+| 1.3.0 | 新增 §7.5 **修订改动视图**（随 0.14.0）：`ChangeSummary` / `ChangeRail` 两个组件的职责切分、轨以 DOM 标记为唯一事实源（不建第二套判定）、三条重算路径与降级、挂载顺序与跳转不引入第二套滚动模型；§7.2 组件表随之加两行。**不改渲染管线、不改状态分类（§9）、不改消息协议**；视觉形态归 PRD-003 §17，数据契约归 ARC-004 §9.5，标记层归 ARC-002 §12.4 |
 
 ### 21.2 1.1.0 修订内容
 
@@ -963,10 +1013,19 @@ ARC-005 完成验收需要满足：
 3. §18 新增 ADR-005-09（引入构建期 Tailwind 的决策与理由）。
 4. 依据：IMP-001 §21 选型变更登记、PRD-003 附录 A 裁决变更；实现侧迁移属后续工程任务，迁移完成前既有 CSS 方案继续有效。
 
+### 21.4 1.3.0 修订内容
+
+1. 新增 §7.5：0.14.0 的两块修订 UI（摘要条与改动轨）此前只在 PRD-003 / ARC-002 / ARC-004 里有描述，
+   而它们都是 `src/app/` 下的 React 组件，本篇作为前端权威文档没有登记过——属于本篇的缺口而不是新增设计。
+2. 本节把三条**只能在本篇说**的架构约束写明：轨的取数源是 DOM 属性而非 `changes`（避免同一事实两套判定）、
+   `ChangeRail` 必须排在 `MarkdownContent` 之后（effect 顺序）、跳转复用既有定位口径。
+3. 旧引用纠偏：`ChangeSummary.tsx` 与 `markdown.css` 原先把摘要条的归属指向本篇 §9（前端状态管理），
+   而摘要条不拥有任何状态。两处改指 §7.5（ARC-002 §12.4 表格同一处引用同步）。
+
 ---
 
 **文档结束**
 
-版本：1.2.0  
+版本：1.3.0  
 状态：Final  
 下一篇：ARC-006《Readora 主题系统架构设计》

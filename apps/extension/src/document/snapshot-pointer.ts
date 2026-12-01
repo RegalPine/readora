@@ -224,7 +224,7 @@ export function gitRevisionSource(uri: vscode.Uri): { uri: vscode.Uri; ref: stri
 }
 
 /**
- * 把一篇 `git:` 修订版指针换成**另一个版本**的 URI（基线读取用，ARC-004 §9.4）。
+ * 把一篇 `git:` 修订版指针换成**另一个版本**的 URI（基线读取用，ARC-004 §9.5）。
  *
  * 只换查询串里的 `ref`，path 段、scheme、authority、其余键原样留着 —— 宿主给
  * provider 的形态我们不猜，改一个就要保留其余的。拼不出（不是修订版指针 / ref

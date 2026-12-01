@@ -3,7 +3,7 @@
  *
  * 结构：DocumentHeader（Frontmatter 属性卡片，无属性时不渲染）→
  * ChangeSummary（git 修订版的改动摘要条，载荷没带 changes 时不渲染）→
- * MarkdownContent（正文 + 附加层）→
+ * MarkdownContent（正文 + 附加层）→ ChangeRail（正文右沿的改动轨，紧跟在正文之后）→
  * 诊断提示条（只呈现 error 级，页内可折叠，不弹 Host 通知）→ Lightbox 覆盖层。
  * M5 起阅读偏好改由 `<html>` 上的三个变量生效（PRD-003 §11.4），本层不再写内联样式；
  * 主题元数据经 ThemeContext 下发（ARC-006 §10），取色全在 CSS 变量里。
@@ -23,6 +23,7 @@ import type { MarkdownRenderResult, OutlineItem } from "@readora/markdown-core";
 import { Lightbox } from "../content/lightbox";
 import { DocumentHeader } from "./DocumentHeader";
 import { ChangeSummary } from "./ChangeSummary";
+import { ChangeRail } from "./ChangeRail";
 import { useTheme } from "./theme-context";
 import { MarkdownContent } from "../content/MarkdownContent";
 import type { ImageActivationRequest } from "../content/interactions";
@@ -182,9 +183,9 @@ export function ReadingCanvas({
         />
 
         {/*
-         * `changes` 只由宿主 `git:` 修订版页交出（ARC-004 §9.4）：普通文档这个键
-         * 根本不存在，摘要条也就不出现 —— 这里不做「空数组也画一条」的兜底，
-         * 那条 0 改动的横幅只会让人以为正文该有标记却没有。
+         * `changes` 只由宿主 `git:` 修订版页交出（ARC-004 §9.5）：普通文档这个键
+         * 根本不存在，正文之前的摘要条与正文之后的改动轨因此都不出现 —— 这里不做
+         * 「空数组也画一条」的兜底，那条 0 改动的横幅只会让人以为正文该有标记却没有。
          */}
         {payload.changes ? <ChangeSummary changes={payload.changes} /> : null}
 
@@ -230,6 +231,15 @@ export function ReadingCanvas({
           editLayerRef={editLayerRef}
           onRendered={handleRendered}
         />
+
+        {/*
+         * 改动轨必须排在正文之后：块级标记是 `MarkdownContent` 在 effect 里写的，
+         * effect 按「子先于父、兄弟按序」冲刷，排在后面才量得到已经打好标记的 DOM。
+         * 载荷没带 changes 时整段不出现（与摘要条同一判据，普通文档不该多一条轨）。
+         */}
+        {payload.changes ? (
+          <ChangeRail changes={payload.changes} version={payload.version} />
+        ) : null}
       </main>
 
       {lightbox ? <Lightbox request={lightbox} onClose={closeLightbox} /> : null}

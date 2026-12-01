@@ -49,3 +49,35 @@ export const createLazyObserver: ObserverFactory = (callback, options) => {
     }
   };
 };
+
+/**
+ * 尺寸观察器（PRD-003 §17.4 / ARC-005 §7.5：改动轨要跟着正文高度重算）。
+ *
+ * 与上面那个工厂同一条降级口径：环境没有 `ResizeObserver`（jsdom、旧内核）就返回
+ * `null`，由调用方退回「只在版本与窗口尺寸变化时重算」。懒挂载的图片、图表与编辑
+ * 器都会在正文写入**之后**才把高度撑出来，只盯版本号的 effect 量到的是撑开之前的
+ * 数，于是轨道系统性偏移 —— 这类「同一份事实两条路径」的坑 §12.4 已经踩过一次。
+ */
+export interface SizeObserverHandle {
+  observe(element: Element): void;
+  disconnect(): void;
+}
+
+export type SizeObserverFactory = (
+  callback: () => void
+) => SizeObserverHandle | null;
+
+export const createLazySizeObserver: SizeObserverFactory = (callback) => {
+  if (typeof ResizeObserver !== "function") {
+    return null;
+  }
+  const observer = new ResizeObserver(() => callback());
+  return {
+    observe: (element) => {
+      observer.observe(element);
+    },
+    disconnect: () => {
+      observer.disconnect();
+    }
+  };
+};
