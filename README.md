@@ -3158,6 +3158,94 @@ ARC-008 **1.4.6**（§5.1 注记：`localDocumentUri` 现在多认一条 `git:` 
 结论顺移 §18；§13.1 补状态色淡底族、§14.1 补「状态色当图形用」）。
 `PRD-001 / PRD-002 / ARC-003 / ARC-006 / ARC-009 / IMP-001～003` 本轮未改。
 
+### 发布 · v0.14.1（Windows 上 `git:` 修订版不再炸：指针 path 认盘符形态）
+
+现场崩溃（用户日志 2026-12-01 14:12）：
+
+> `Cannot read document: git:/f%3A/GitHub/Classveil/docs/JRX-TECH-013《桌面应用架构规范》.md?`
+> `{"path":"f:\\GitHub\\Classveil\\docs\\…","ref":"~"}`
+> 紧跟一条 `Assertion Failed: Argument is undefined or null`。
+
+栈落在 `DocumentService.readVirtualSnapshot` → `readSnapshot` → `ReadoraCustomEditorProvider.resolveCustomEditor`——
+0.13.4 已经打通 `git:` 修订版读取的那条链在 Windows 上又断了；同一份文件在 Linux / macOS 上正常。
+
+**根因**：`apps/extension/src/document/snapshot-pointer.ts` 的 `parseRevisionPointer` 两道关卡都按
+POSIX 假设写死：
+
+1. **绝对性判据** `!path.startsWith("/")`：Windows 上宿主内置 Git 扩展写入 `path` 的是操作系统形态
+   （`f:\GitHub\...`），不以 `/` 开头，直接返 null。
+2. **URI 构造** `Uri.parse(path)`：Windows 上 `f:` 会被 URI 语法误认成 scheme，即便放宽第一道
+   也接不到文件。
+
+两道关卡一起触发 `readVirtualSnapshot` 落到最终 `ReaderError("Cannot read document: …")` →
+宿主 `resolveCustomEditor` 拿到 `undefined` → 补一条 Assertion Failed。这是仓库纪律「Readora 路径
+改动必须同时兼容 Windows 与 POSIX 两种路径形态」的又一次实证：v0.13.4 打通 `git:` 通道时
+夹具只钉了 POSIX 一种形态，Windows 分支没进断言。
+
+**修复**：两道关卡都按形态分流。
+
+- 绝对性判据同时接受 `^/`（POSIX）与 `^[A-Za-z]:[\\/]`（Windows 盘符，反斜杠 / 正斜杠都算，
+  大小写不敏感）；相对路径、UNC、`\??\` 一律不接管，「宁可少接管」总口径不破。
+- URI 构造按形态分流：Windows 走 `Uri.file()`（反斜杠规范成正斜杠、盘符段前补前导 `/`），
+  POSIX 仍走 `Uri.parse()`（保留 0.13.4 对 `#` / `?` 分隔符的防御剥离）——`snapshot-pointer.spec.ts`
+  既给的「path 带 query / fragment 不进基准」钉桩一字未改，避免顺手换掉旧语义。
+
+**回归钉桩**（`apps/extension/src/__tests__/snapshot-document.spec.ts`，新增两例）：
+
+- `Windows 盘符路径的 git 修订版：指针不拒，字节走 git provider` —— 用户现场形态
+  `f:\GitHub\repo\docs\JRX-TECH-013《桌面应用架构规范》.md` 能正常读到正文；`documentUri`
+  身份仍是 `git:` 那串，不偷换成 `file:`；两版字节都走 provider（`["HEAD", "HEAD^"]`）。
+- `Windows 形态但路径不是 Markdown：不接管，保持原有拒绝` —— 非 md 扩展名的盘符路径照旧拒，
+  守住「宁可少接管」总口径。
+
+已知偏差（不得对外宣称修好了）：
+
+- **未在本机 Qoder / VS Code 里装包实测**（与 0.13.4 / 0.14.0 同一条限制）：夹具用 `Uri.file("f:\\…")`
+  建模 Windows 路径，但真机上 `vscode.Uri.file` 的行为由宿主决定；测试通过不等于现场修复，装机
+  验证请手动 Install from VSIX 选 `apps/extension/readora-0.14.1.vsix`，再从 Git 时间线打开一篇
+  改过多次的 `.md` 修订版。
+- **未把盘符形态判据补进 `scripts/verify-vsix.mjs`**：minify 会 mangle 函数名与局部 const，
+  `isWindowsAbsolute` 在 bundle 里出现 3 次是 esbuild 恰好保留了这个短标识符，不能作为契约级判据；
+  改用一次性对拍脚本 `.playwright-cli/vsix-0141-evidence.py` 做产物层实证（见下条）。
+- **`apps/extension/README.md`（市场侧 Details 页）未改**：与 0.14.0 同口径，平台现场的修复不是
+  对外能力面，产物对拍里 `readme.md` Δ=0 且哈希相同可作实证。
+
+门禁（本机当次实跑，2026-12-01）：
+
+- eslint 零输出 **EXIT=0**；typecheck **7 包 Done**；`pnpm test` **2 172 条**全绿
+  （contracts 56 / design-tokens 63 / diagram-core 119 / markdown-core 342 / extension **452** / webview 1 140），
+  本轮 +2 条属于 `snapshot-document.spec.ts` 的 Windows 回归钉桩。
+- `pnpm package` **EXIT=0** → `readora-0.14.1.vsix` **39 files / 1 552 818 B（1.48 MB）**，
+  较 `readora-0.14.0.vsix` 1 552 734 B **+84 B**。
+- `pnpm verify` **EXIT=0，33 条 `OK` / 0 `MISS`**（smoke 注册 9/9 命令、27 woff2、`url()` 全部包内解析）、
+  `SIZE vsix 1516.4 kB`、`main.js 2337.5 kB`（预算 2 458 kB）、`main.css 91.4 kB`（预算 160 kB）。
+- **产物逐条目对拍**（`.playwright-cli/vsix-diff-0141.py`）：`main.js` Δ=0 且哈希相同
+  （`93667005…`）、`main.css` Δ=0 且哈希相同（`8715a4f0…`）、`readme.md` Δ=0 且哈希相同
+  （`8e553fcc…`）——Webview 侧与市场 README 一字未动，度量证明本轮只改了 Host；
+  `extension.js` Δ **+195 B**、sha256 `0fc5ea10…` → `a427a618…`；`package.json` Δ=0 但哈希不同
+  （`"version": "0.14.0"` → `"0.14.1"` 同长替换）。
+- **产物内容实证**（`.playwright-cli/vsix-0141-evidence.py`）：`extension.js` 里 `^[A-Za-z]:[\\/]`
+  **x0 → x1**（新增的盘符正则源码字面量）、`isWindowsAbsolute` **x0 → x3**（本轮源码引用 3 次，
+  esbuild 恰好没 mangle 这个短标识符）；反向对照 `Cannot read document` **x3 / x3**、
+  `gitRevisionSource` **x3 / x3**——两包同有说明它们不是本轮带进来的，只有前两条 marker 有鉴别力。
+- 两枚 vsix sha256 前缀：`readora-0.14.0.vsix` `515d5b101d2bb786…`、`readora-0.14.1.vsix`
+  `5ca100f8c4b31017…`。
+- 盘上 vsix 现状（实测 `ls apps/extension/*.vsix`）：0.12.1 / 0.12.2 / 0.13.0 / 0.13.1 / 0.13.2 /
+  0.13.3 / 0.14.0 / **0.14.1** 八枚；`0.11.0` 与 `0.13.4` 两枚不在盘上（`*.vsix` 不入库，
+  历史登记里的同名条目只能回源码重打复现；上一节 v0.14.0 里列出的盘上八枚与当前实况不同，
+  本轮不回填那一行）。
+
+未纳入（不得对外宣称）：
+
+- **未把这条测试从 Linux CI 覆盖到 Windows CI**：本轮修复的现场在 Windows，但仓库 CI 只钉了
+  当前开发机能跑到的那一侧；能钉住的只是「夹具按 Windows 形态构造 URI 时指针不再拒」，宿主真机
+  `vscode.Uri.file` 的边界差异（长路径前缀 / 大小写 / UNC）留给装机验证。
+- **未新开文档版本**：ARC-004 §9 / §9.5 关于修订版指针的描述只给了 POSIX 示例，本轮不升 minor；
+  Windows 形态登记在这一节 + 记忆库一条 `common_pitfalls_experience` 已经足够。
+- **未改 `localDocumentUri` / `snapshotSourceUri` 两条同族判据**：`snapshotSourceUri` 里 `source`
+  字段交回的是完整 URI（宿主自述 scheme=file），不存在盘符 / URI 双形态问题；本轮改动面严格
+  局限在 `parseRevisionPointer` 一处，不把可能的风险面一并扫进来。
+
 ## 环境偏差登记（IMP-001 §3.3）
 
 规范参考版本为 Node 26.x / pnpm 12.x；本仓库当前按实际开发环境推进：

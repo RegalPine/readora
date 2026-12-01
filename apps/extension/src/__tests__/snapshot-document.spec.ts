@@ -91,6 +91,19 @@ function gitRevisionUri(ref = "HEAD", path = GIT_REVISION_SOURCE): vscode.Uri {
   ) as unknown as vscode.Uri;
 }
 
+/**
+ * Windows 形态的 git 修订版 URI：宿主内置 Git 扩展写入查询串 `path` 的是
+ * 操作系统形态的路径（盘符 + 反斜杠），POSIX 下是 `/…`。两个形态不能只钉一个，
+ * 否则 Linux 夹具测不出 Windows 现场崩溃（0.14.0 “Cannot read document: git:/f%3A/…”）。
+ */
+function gitRevisionUriWindows(ref: string, winPath: string): vscode.Uri {
+  // path 段与 ref 无关，拿一个安全的 URI 目测形式即可；真正的判据在查询串里。
+  const uriPath = "/f%3A/GitHub/repo/docs/rev.md";
+  return Uri.parse(
+    `git:${uriPath}?${encodeURIComponent(JSON.stringify({ path: winPath, ref }))}`
+  ) as unknown as vscode.Uri;
+}
+
 /** provider 被问到的 ref，按读取顺序（git 页读了哪几版靠它钉）。 */
 const gitRefsAsked: string[] = [];
 
@@ -480,6 +493,33 @@ describe("git 修订版读取（0.13.4）", () => {
     });
     expect(escaped.success).toBe(false);
     expect(escaped.error?.code).toBe(READORA_ERROR_CODES.RESOURCE_DENIED);
+  });
+
+  // 0.14.0 线上回归钉桩：用户日志里 `git:` 查询串的 `path` 是 Windows 形态（`f:\…`），
+  // 旧代码写死了 `path.startsWith("/")` 且走 `Uri.parse`（会把 `f:` 误认成 scheme），
+  // 两个关卡一起把 Windows 现场拒成 “Cannot read document: …”，紧跟一条宿主
+  // Assertion Failed。本例钉住两个行为：盘符路径能过指针判据，且能读到字节。
+  test("Windows 盘符路径的 git 修订版：指针不拒，字节走 git provider", async () => {
+    const winPath = "f:\\GitHub\\repo\\docs\\JRX-TECH-013《桌面应用架构规范》.md";
+    registerGitFs(sameBothRevisions("# Windows 修订版正文\n"));
+
+    const uri = gitRevisionUriWindows("HEAD", winPath);
+    const snapshot = await new DocumentService().readSnapshot(uri);
+    expect(snapshot.text).toBe("# Windows 修订版正文\n");
+    // 身份仍是宿主那串，不会偷换成 file:
+    expect(snapshot.documentUri).toBe(uri.toString());
+    expect(snapshot.documentUri.startsWith("git:")).toBe(true);
+    // ref 会原样进 `git show`，两个版本都被问过；一次 readFile 也不走磁盘（git provider 在场）
+    expect(gitRefsAsked).toEqual(["HEAD", "HEAD^"]);
+  });
+
+  test("Windows 形态但路径不是 Markdown：不接管，保持原有拒绝", async () => {
+    const winPath = "f:\\GitHub\\repo\\docs\\image.png";
+    registerGitFs(sameBothRevisions("不会读到"));
+    const uri = gitRevisionUriWindows("HEAD", winPath);
+    await expect(new DocumentService().readSnapshot(uri)).rejects.toThrow(
+      /Cannot read document/
+    );
   });
 });
 

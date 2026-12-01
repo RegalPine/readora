@@ -156,7 +156,14 @@ function parseRevisionPointer(
     return null;
   }
   const { path, ref } = record as { path?: unknown; ref?: unknown };
-  if (typeof path !== "string" || path.length === 0 || !path.startsWith("/")) {
+  if (typeof path !== "string" || path.length === 0) {
+    return null;
+  }
+  // 绝对性判据同时兼容 POSIX（`/…`）与 Windows（`X:\…` 或 `X:/…`，大小写不敏感）；
+  // 相对路径、UNC、`\??\` 等形态一律不接管，保持「宁可少接管」总口径。
+  const isPosixAbsolute = path.startsWith("/");
+  const isWindowsAbsolute = /^[A-Za-z]:[\\/]/.test(path);
+  if (!isPosixAbsolute && !isWindowsAbsolute) {
     return null;
   }
   // ref 允许空串 —— 那是**暂存区（index）那一版**（`git show :path`），不是工作树；
@@ -165,11 +172,14 @@ function parseRevisionPointer(
   if (typeof ref !== "string") {
     return null;
   }
-  // path 可能仍是百分号编码（整段 JSON 被再编码一层时的残留形态）：Uri.parse 与
-  // 宿主一样解一次码，已是明文则原样，中文与空格因此都落在 URI 空间里处理。
+  // path 可能是两种形态：
+  // 1. POSIX 绝对路径（`/…`）——与 0.13.4 同口径，走 `Uri.parse`：宿主真把带 `#` / `?`
+  //    的分隔符塞进来时，URI 语法会把它们剥到 fragment / query，下游 `.with` 一律清掉。
+  // 2. Windows 盘符路径（`f:\…` / `C:/…`）——真机 Git 扩展给的就是这一种，必须走
+  //    `Uri.file`：`Uri.parse` 会把 `f:` 误认成 scheme，一个文件都接不到。
   let parsed: vscode.Uri;
   try {
-    parsed = vscode.Uri.parse(path);
+    parsed = isWindowsAbsolute ? vscode.Uri.file(path) : vscode.Uri.parse(path);
   } catch {
     return null;
   }
